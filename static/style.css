@@ -911,7 +911,7 @@ button:disabled {
 .source-card.active {
     border-color: var(--teal);
     background: var(--teal-soft);
-    color: #115e59;
+    color: var(--teal);
 }
 
 .source-snippet-box {
@@ -935,11 +935,12 @@ button:disabled {
 .question-area {
     border-top: 1px solid var(--border);
     padding: 14px 18px;
-    background: rgba(255, 255, 255, 0.85);
+    background: var(--surface);
 }
 
 .question-form {
     display: flex;
+    align-items: center;
     gap: 10px;
 }
 
@@ -947,33 +948,51 @@ button:disabled {
     flex: 1;
     min-height: 46px;
     border: 1px solid var(--border-strong);
-    border-radius: 11px;
+    border-radius: 12px;
     padding: 10px 15px;
     font-family: inherit;
     font-size: 14px;
     color: var(--text);
     background: var(--surface-solid);
     outline: none;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.2s ease;
+}
+
+.question-form input::placeholder {
+    color: var(--text-muted);
 }
 
 .question-form input:focus {
     border-color: var(--indigo);
-    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
 }
 
 .question-form input:disabled {
     background: var(--surface-muted);
+    color: var(--text-muted);
     cursor: not-allowed;
+}
+
+.voice-button {
+    min-height: 46px;
+    width: 46px;
+    padding: 0;
+    border-radius: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
 }
 
 .send-button {
     min-height: 46px;
     padding: 10px 20px;
+    border-radius: 12px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
+    flex-shrink: 0;
 }
 
 .chat-controls {
