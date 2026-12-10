@@ -26,13 +26,13 @@
             </div>
             <div>
                 <h1>TalktoPdfGPT</h1>
-                <p>Upload PDFs, ask multi-turn questions, and inspect grounded page citations.</p>
+                <p>Hybrid RAG · Inline Citations · Cross-Doc Compare · Page Previews</p>
             </div>
         </div>
 
         <div class="header-pill">
             <span class="pill-dot" aria-hidden="true"></span>
-            <span>Grounded RAG · Gemini</span>
+            <span>Hybrid BM25 + Vector · Gemini</span>
         </div>
     </header>
 
@@ -87,6 +87,15 @@
                 <div id="document-list" class="document-list">
                     <p class="library-empty">No PDFs uploaded yet.</p>
                 </div>
+
+                <div id="library-actions" class="library-actions" hidden>
+                    <button type="button" id="insights-button" class="secondary-button action-pill">
+                        Executive Brief
+                    </button>
+                    <button type="button" id="quiz-button" class="secondary-button action-pill">
+                        Quiz Me
+                    </button>
+                </div>
             </section>
         </aside>
 
@@ -98,13 +107,36 @@
                     <p class="chat-subtitle" id="chat-subtitle">Upload or select a PDF to begin</p>
                 </div>
 
-                <button
-                    id="clear-chat"
-                    type="button"
-                    class="secondary-button"
-                >
-                    Clear Chat
-                </button>
+                <div class="chat-controls">
+                    <select id="persona-select" class="persona-select" aria-label="Assistant persona">
+                        <option value="general">General</option>
+                        <option value="research">Research Analyst</option>
+                        <option value="legal">Legal Reviewer</option>
+                        <option value="tutor">Study Tutor</option>
+                        <option value="json">Structured JSON</option>
+                    </select>
+
+                    <label id="compare-toggle-wrap" class="compare-toggle" hidden>
+                        <input type="checkbox" id="compare-mode-checkbox">
+                        <span>Compare PDFs</span>
+                    </label>
+
+                    <button id="export-chat" type="button" class="secondary-button" disabled>
+                        Export .md
+                    </button>
+
+                    <button id="clear-chat" type="button" class="secondary-button">
+                        Clear Chat
+                    </button>
+                </div>
+            </div>
+
+            <div id="insights-banner" class="insights-banner" hidden>
+                <div class="insights-header">
+                    <strong>Executive Brief</strong>
+                    <button type="button" id="close-insights" class="icon-close-btn" aria-label="Close brief">×</button>
+                </div>
+                <div id="insights-content" class="insights-content"></div>
             </div>
 
             <div id="chat-messages" class="chat-messages">
@@ -116,7 +148,7 @@
                     </div>
                     <p class="empty-chat-title">Start a grounded conversation</p>
                     <p class="empty-chat-desc">
-                        Upload or select one or more PDFs on the left to ask questions with page-level citations.
+                        Upload or select one or more PDFs on the left to ask questions with inline citations and visual page previews.
                     </p>
                     <div id="starter-prompts" class="starter-prompts" hidden>
                         <button type="button" class="prompt-chip" data-prompt="Summarize the selected document(s).">
@@ -125,8 +157,8 @@
                         <button type="button" class="prompt-chip" data-prompt="What are the key takeaways?">
                             What are the key takeaways?
                         </button>
-                        <button type="button" class="prompt-chip" data-prompt="List the main topics covered.">
-                            List the main topics covered
+                        <button type="button" class="prompt-chip" data-prompt="Extract any key metrics or items as a table.">
+                            Extract key data as table
                         </button>
                     </div>
                 </div>
@@ -134,6 +166,21 @@
 
             <div class="question-area">
                 <form id="question-form" class="question-form">
+                    <button
+                        type="button"
+                        id="voice-input-button"
+                        class="secondary-button voice-button"
+                        title="Ask by voice"
+                        aria-label="Ask by voice"
+                        disabled
+                    >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                            <line x1="12" y1="19" x2="12" y2="23"/>
+                            <line x1="8" y1="23" x2="16" y2="23"/>
+                        </svg>
+                    </button>
                     <input
                         type="text"
                         id="question"
@@ -153,6 +200,30 @@
             </div>
         </section>
     </main>
+</div>
+
+<!-- Page Preview Modal -->
+<div id="page-preview-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-header">
+            <h3 id="modal-title">PDF Page Preview</h3>
+            <button type="button" id="close-preview-modal" class="icon-close-btn" aria-label="Close preview">×</button>
+        </div>
+        <div class="modal-body">
+            <img id="page-preview-img" class="page-preview-img" alt="Rendered PDF page">
+        </div>
+    </div>
+</div>
+
+<!-- Quiz Modal -->
+<div id="quiz-modal" class="modal-backdrop" hidden>
+    <div class="modal-card quiz-modal-card" role="dialog" aria-modal="true" aria-labelledby="quiz-modal-title">
+        <div class="modal-header">
+            <h3 id="quiz-modal-title">Interactive PDF Quiz</h3>
+            <button type="button" id="close-quiz-modal" class="icon-close-btn" aria-label="Close quiz">×</button>
+        </div>
+        <div id="quiz-body" class="modal-body quiz-body"></div>
+    </div>
 </div>
 
 <script src="{{ url_for('static', filename='script.js') }}"></script>

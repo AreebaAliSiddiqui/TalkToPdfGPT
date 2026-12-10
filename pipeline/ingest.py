@@ -7,6 +7,7 @@ import uuid
 from embeddings.embedder import embed_chunks
 from ingestion.chunker import chunk_text
 from ingestion.pdf_loader import extract_text_from_pdf
+from storage.pdf_store import save_pdf
 from vectorstore.chroma_store import add_chunks, find_document_by_hash
 
 
@@ -54,4 +55,5 @@ def ingest_pdf(file_path, filename=None):
     ]
 
     add_chunks(chunks, vectors, metadata_list)
+    save_pdf(file_path, document_id)
     return document_id

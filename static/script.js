@@ -6,6 +6,7 @@ const MAX_PDF_BYTES = 10 * 1024 * 1024;
 let documents = [];
 let selectedDocumentIds = new Set();
 let chatHistory = [];
+let conversationLog = [];
 
 // -------------------------
 // Elements
@@ -22,13 +23,35 @@ const uploadStatus = document.getElementById("upload-status");
 
 const documentList = document.getElementById("document-list");
 const selectedCountBadge = document.getElementById("selected-count-badge");
+const libraryActions = document.getElementById("library-actions");
+const insightsButton = document.getElementById("insights-button");
+const quizButton = document.getElementById("quiz-button");
+
+const insightsBanner = document.getElementById("insights-banner");
+const insightsContent = document.getElementById("insights-content");
+const closeInsightsBtn = document.getElementById("close-insights");
 
 const chatSubtitle = document.getElementById("chat-subtitle");
 const chatMessages = document.getElementById("chat-messages");
 const clearChatButton = document.getElementById("clear-chat");
+const exportChatButton = document.getElementById("export-chat");
+const personaSelect = document.getElementById("persona-select");
+const compareToggleWrap = document.getElementById("compare-toggle-wrap");
+const compareModeCheckbox = document.getElementById("compare-mode-checkbox");
+
 const questionForm = document.getElementById("question-form");
 const questionInput = document.getElementById("question");
 const askButton = document.getElementById("ask-button");
+const voiceInputButton = document.getElementById("voice-input-button");
+
+const pagePreviewModal = document.getElementById("page-preview-modal");
+const pagePreviewImg = document.getElementById("page-preview-img");
+const modalTitle = document.getElementById("modal-title");
+const closePreviewModal = document.getElementById("close-preview-modal");
+
+const quizModal = document.getElementById("quiz-modal");
+const quizBody = document.getElementById("quiz-body");
+const closeQuizModal = document.getElementById("close-quiz-modal");
 
 // -------------------------
 // Helpers
@@ -54,6 +77,13 @@ function updateChatAvailability() {
 
     questionInput.disabled = !enabled;
     askButton.disabled = !enabled;
+    voiceInputButton.disabled = !enabled;
+    libraryActions.hidden = !enabled;
+    compareToggleWrap.hidden = count < 2;
+    if (count < 2) {
+        compareModeCheckbox.checked = false;
+    }
+
     selectedCountBadge.textContent = `${count} selected`;
 
     if (!enabled) {
@@ -87,13 +117,59 @@ function renderMarkdownSafe(rawText) {
     const lines = escaped.split(/\r?\n/);
     const htmlParts = [];
     let inList = false;
+    let i = 0;
 
     const formatInline = (line) =>
         line
             .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-            .replace(/`([^`]+)`/g, "<code>$1</code>");
+            .replace(/`([^`]+)`/g, "<code>$1</code>")
+            .replace(/\[(\d+)\]/g, '<button type="button" class="inline-cite" data-cite="$1">[$1]</button>');
 
-    for (const line of lines) {
+    while (i < lines.length) {
+        const line = lines[i];
+
+        // Markdown table detection
+        if (
+            line.trim().startsWith("|") &&
+            i + 1 < lines.length &&
+            /^\s*\|?[\s:-]+\|/.test(lines[i + 1])
+        ) {
+            if (inList) {
+                htmlParts.push("</ul>");
+                inList = false;
+            }
+            const tableLines = [];
+            while (i < lines.length && lines[i].trim().startsWith("|")) {
+                tableLines.push(lines[i].trim());
+                i++;
+            }
+
+            const parseRow = (rowStr) =>
+                rowStr.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+
+            const headers = parseRow(tableLines[0]);
+            const bodyRows = tableLines.slice(2).map(parseRow);
+
+            let tableHtml = '<div class="table-wrap"><div class="table-toolbar">' +
+                '<button type="button" class="table-export-btn" data-export="csv">Download CSV</button>' +
+                '<button type="button" class="table-export-btn" data-export="json">Copy JSON</button>' +
+                '</div><table class="md-table"><thead><tr>';
+            headers.forEach((h) => {
+                tableHtml += `<th>${formatInline(h)}</th>`;
+            });
+            tableHtml += "</tr></thead><tbody>";
+            bodyRows.forEach((row) => {
+                tableHtml += "<tr>";
+                headers.forEach((_, colIdx) => {
+                    tableHtml += `<td>${formatInline(row[colIdx] || "")}</td>`;
+                });
+                tableHtml += "</tr>";
+            });
+            tableHtml += "</tbody></table></div>";
+            htmlParts.push(tableHtml);
+            continue;
+        }
+
         const bulletMatch = line.match(/^\s*[-*]\s+(.+)$/);
         if (bulletMatch) {
             if (!inList) {
@@ -106,11 +182,11 @@ function renderMarkdownSafe(rawText) {
                 htmlParts.push("</ul>");
                 inList = false;
             }
-            if (line.trim() === "") {
-                continue;
+            if (line.trim() !== "") {
+                htmlParts.push(`<p>${formatInline(line)}</p>`);
             }
-            htmlParts.push(`<p>${formatInline(line)}</p>`);
         }
+        i++;
     }
 
     if (inList) {
@@ -133,7 +209,7 @@ function renderEmptyChat() {
             <p class="empty-chat-desc">
                 ${enabled
                     ? "Ask a question below or pick a starter prompt."
-                    : "Upload or select one or more PDFs on the left to ask questions with page-level citations."}
+                    : "Upload or select one or more PDFs on the left to ask questions with inline citations and visual page previews."}
             </p>
             <div id="starter-prompts" class="starter-prompts" ${enabled ? "" : "hidden"}>
                 <button type="button" class="prompt-chip" data-prompt="Summarize the selected document(s).">
@@ -142,8 +218,8 @@ function renderEmptyChat() {
                 <button type="button" class="prompt-chip" data-prompt="What are the key takeaways?">
                     What are the key takeaways?
                 </button>
-                <button type="button" class="prompt-chip" data-prompt="List the main topics covered.">
-                    List the main topics covered
+                <button type="button" class="prompt-chip" data-prompt="Extract any key metrics or items as a table.">
+                    Extract key data as table
                 </button>
             </div>
         </div>
@@ -229,7 +305,6 @@ async function loadDocuments(selectId = null) {
         const data = await response.json();
         documents = data.documents || [];
 
-        // Drop any selected IDs that no longer exist
         const validIds = new Set(documents.map((d) => d.document_id));
         selectedDocumentIds = new Set([...selectedDocumentIds].filter((id) => validIds.has(id)));
 
@@ -254,6 +329,9 @@ async function deleteDocumentById(documentId) {
         await loadDocuments();
         if (selectedDocumentIds.size === 0) {
             chatHistory = [];
+            conversationLog = [];
+            exportChatButton.disabled = true;
+            insightsBanner.hidden = true;
             renderEmptyChat();
         }
     } catch (error) {
@@ -381,7 +459,7 @@ uploadForm.addEventListener("submit", async (event) => {
 });
 
 // -------------------------
-// Chat, Streaming & Sources
+// Chat, Streaming, Citations & Voice
 // -------------------------
 
 function addMessage(text, className) {
@@ -421,29 +499,67 @@ function addMessage(text, className) {
     return message;
 }
 
-function attachCopyButton(wrapper, rawText) {
+function attachAnswerControls(wrapper, rawText, groundedness) {
     const metaRow = wrapper.querySelector(".message-meta-row");
-    if (!metaRow || metaRow.querySelector(".copy-button")) return;
+    if (!metaRow) return;
 
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.classList.add("copy-button");
-    copyBtn.textContent = "Copy";
+    if (groundedness && groundedness.level && !metaRow.querySelector(".groundedness-badge")) {
+        const badge = document.createElement("span");
+        const lvl = groundedness.level.toLowerCase();
+        badge.classList.add("groundedness-badge", `grounded-${lvl}`);
+        badge.textContent = `${groundedness.level} Grounding (${groundedness.score}%)`;
+        metaRow.appendChild(badge);
+    }
 
-    copyBtn.addEventListener("click", async () => {
-        try {
-            await navigator.clipboard.writeText(rawText);
-            copyBtn.textContent = "Copied!";
-            setTimeout(() => {
-                copyBtn.textContent = "Copy";
-            }, 1500);
-        } catch {
-            copyBtn.textContent = "Failed";
-        }
-    });
+    if (!metaRow.querySelector(".copy-button")) {
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.classList.add("copy-button");
+        copyBtn.textContent = "Copy";
+        copyBtn.addEventListener("click", async () => {
+            try {
+                await navigator.clipboard.writeText(rawText);
+                copyBtn.textContent = "Copied!";
+                setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
+            } catch {
+                copyBtn.textContent = "Failed";
+            }
+        });
+        metaRow.appendChild(copyBtn);
+    }
 
-    metaRow.appendChild(copyBtn);
+    if ("speechSynthesis" in window && !metaRow.querySelector(".listen-button")) {
+        const listenBtn = document.createElement("button");
+        listenBtn.type = "button";
+        listenBtn.classList.add("copy-button", "listen-button");
+        listenBtn.textContent = "Listen";
+        listenBtn.addEventListener("click", () => {
+            if (window.speechSynthesis.speaking) {
+                window.speechSynthesis.cancel();
+                listenBtn.textContent = "Listen";
+                return;
+            }
+            const clean = rawText.replace(/\[\d+\]/g, "").replace(/[*`#|]/g, "");
+            const utter = new SpeechSynthesisUtterance(clean);
+            utter.onend = () => { listenBtn.textContent = "Listen"; };
+            listenBtn.textContent = "Stop";
+            window.speechSynthesis.speak(utter);
+        });
+        metaRow.appendChild(listenBtn);
+    }
 }
+
+function openPagePreview(documentId, pageNumber, filename) {
+    if (!documentId) return;
+    modalTitle.textContent = `${filename || "PDF"} — Page ${pageNumber}`;
+    pagePreviewImg.src = `/documents/${encodeURIComponent(documentId)}/page/${pageNumber}`;
+    pagePreviewModal.hidden = false;
+}
+
+closePreviewModal.addEventListener("click", () => {
+    pagePreviewModal.hidden = true;
+    pagePreviewImg.src = "";
+});
 
 function addSources(wrapper, sources) {
     if (!sources || sources.length === 0) return;
@@ -456,7 +572,7 @@ function addSources(wrapper, sources) {
 
     const sourcesTitle = document.createElement("div");
     sourcesTitle.classList.add("sources-title");
-    sourcesTitle.textContent = "Sources (click to preview)";
+    sourcesTitle.textContent = "Sources (click to inspect)";
     sourcesContainer.appendChild(sourcesTitle);
 
     const sourcesList = document.createElement("div");
@@ -467,30 +583,42 @@ function addSources(wrapper, sources) {
     snippetBox.hidden = true;
 
     const showMultiFile = selectedDocumentIds.size > 1;
-    const seen = new Set();
 
-    sources.forEach((source) => {
-        const key = `${source.filename || ""}_${source.page_number}_${source.chunk_number}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-
+    sources.forEach((source, i) => {
+        const idx = source.index || i + 1;
         const sourceCard = document.createElement("button");
         sourceCard.type = "button";
         sourceCard.classList.add("source-card");
+        sourceCard.dataset.citeIndex = String(idx);
         const prefix = showMultiFile && source.filename ? `${source.filename} · ` : "";
-        sourceCard.textContent = `${prefix}Page ${source.page_number}`;
+        sourceCard.textContent = `[${idx}] ${prefix}Page ${source.page_number}`;
 
         sourceCard.addEventListener("click", () => {
             const isActive = sourceCard.classList.contains("active");
             sourcesList.querySelectorAll(".source-card").forEach((c) => c.classList.remove("active"));
 
-            if (isActive || !source.snippet) {
+            if (isActive) {
                 snippetBox.hidden = true;
                 return;
             }
 
             sourceCard.classList.add("active");
-            snippetBox.textContent = source.snippet;
+            snippetBox.innerHTML = "";
+            const textSpan = document.createElement("span");
+            textSpan.textContent = source.snippet || "No preview text available.";
+            snippetBox.appendChild(textSpan);
+
+            if (source.document_id) {
+                const previewBtn = document.createElement("button");
+                previewBtn.type = "button";
+                previewBtn.classList.add("preview-page-btn");
+                previewBtn.textContent = `View Page ${source.page_number}`;
+                previewBtn.addEventListener("click", () => {
+                    openPagePreview(source.document_id, source.page_number, source.filename);
+                });
+                snippetBox.appendChild(previewBtn);
+            }
+
             snippetBox.hidden = false;
             chatMessages.scrollTop = chatMessages.scrollHeight;
         });
@@ -522,10 +650,10 @@ async function submitQuestion(question) {
 
     const loadingMessage = addMessage("Thinking", "ai-message loading-message");
     const wrapper = loadingMessage.parentElement;
+    const askLabel = askButton.querySelector("span");
     let accumulatedAnswer = "";
     let pendingSources = null;
-
-    const askLabel = askButton.querySelector("span");
+    let groundedness = null;
 
     try {
         askButton.disabled = true;
@@ -538,6 +666,8 @@ async function submitQuestion(question) {
                 question,
                 document_ids: [...selectedDocumentIds],
                 history: chatHistory,
+                persona: personaSelect.value,
+                compare_mode: compareModeCheckbox.checked,
             }),
         });
 
@@ -579,6 +709,8 @@ async function submitQuestion(question) {
                     accumulatedAnswer += payload.text;
                     loadingMessage.innerHTML = renderMarkdownSafe(accumulatedAnswer);
                     chatMessages.scrollTop = chatMessages.scrollHeight;
+                } else if (payload.type === "done") {
+                    groundedness = payload.groundedness || null;
                 } else if (payload.type === "error") {
                     setMessageError(loadingMessage, payload.error || "Generation failed.");
                     return;
@@ -587,9 +719,15 @@ async function submitQuestion(question) {
         }
 
         if (accumulatedAnswer) {
-            attachCopyButton(wrapper, accumulatedAnswer);
+            attachAnswerControls(wrapper, accumulatedAnswer, groundedness);
             chatHistory.push({ role: "user", content: question });
             chatHistory.push({ role: "assistant", content: accumulatedAnswer });
+            conversationLog.push({
+                question,
+                answer: accumulatedAnswer,
+                sources: pendingSources || [],
+            });
+            exportChatButton.disabled = false;
         }
 
         if (pendingSources && pendingSources.length > 0) {
@@ -606,23 +744,239 @@ async function submitQuestion(question) {
     }
 }
 
+// -------------------------
+// Insights & Quiz
+// -------------------------
+
+insightsButton.addEventListener("click", async () => {
+    const docId = [...selectedDocumentIds][0];
+    if (!docId) return;
+
+    insightsBanner.hidden = false;
+    insightsContent.textContent = "Generating Executive Brief...";
+
+    try {
+        const resp = await fetch(`/documents/${encodeURIComponent(docId)}/insights`, {
+            method: "POST",
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            insightsContent.textContent = data.error || "Unable to generate brief.";
+            return;
+        }
+
+        let html = "<ul>";
+        (data.summary || []).forEach((item) => {
+            html += `<li>${escapeHtml(item)}</li>`;
+        });
+        html += "</ul>";
+
+        if (data.suggested_questions && data.suggested_questions.length) {
+            html += '<div class="starter-prompts">';
+            data.suggested_questions.forEach((q) => {
+                html += `<button type="button" class="prompt-chip" data-prompt="${escapeHtml(q)}">${escapeHtml(q)}</button>`;
+            });
+            html += "</div>";
+        }
+        insightsContent.innerHTML = html;
+    } catch {
+        insightsContent.textContent = "Failed to load executive brief.";
+    }
+});
+
+insightsContent.addEventListener("click", (event) => {
+    const chip = event.target.closest(".prompt-chip");
+    if (!chip) return;
+    const prompt = chip.getAttribute("data-prompt");
+    if (prompt) submitQuestion(prompt);
+});
+
+closeInsightsBtn.addEventListener("click", () => {
+    insightsBanner.hidden = true;
+});
+
+quizButton.addEventListener("click", async () => {
+    const docId = [...selectedDocumentIds][0];
+    if (!docId) return;
+
+    quizModal.hidden = false;
+    quizBody.innerHTML = "<p>Generating grounded quiz questions...</p>";
+
+    try {
+        const resp = await fetch(`/documents/${encodeURIComponent(docId)}/quiz`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ num_questions: 4 }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            quizBody.textContent = data.error || "Unable to generate quiz.";
+            return;
+        }
+
+        const questions = data.questions || [];
+        if (!questions.length) {
+            quizBody.textContent = "No quiz questions could be generated.";
+            return;
+        }
+
+        quizBody.innerHTML = "";
+        questions.forEach((q, qIdx) => {
+            const card = document.createElement("div");
+            card.classList.add("quiz-question-card");
+
+            const title = document.createElement("strong");
+            title.textContent = `Q${qIdx + 1}. ${q.question}`;
+            card.appendChild(title);
+
+            const opts = document.createElement("div");
+            opts.classList.add("quiz-options");
+
+            const exp = document.createElement("div");
+            exp.classList.add("quiz-explanation");
+            exp.hidden = true;
+            exp.textContent = `${q.explanation || ""} (Page ${q.page_number || "?"})`;
+
+            (q.options || []).forEach((optText, optIdx) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.classList.add("quiz-option-btn");
+                btn.textContent = optText;
+                btn.addEventListener("click", () => {
+                    opts.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+                    if (optIdx === q.correct_index) {
+                        btn.classList.add("correct");
+                    } else {
+                        btn.classList.add("wrong");
+                        const correctBtn = opts.querySelectorAll("button")[q.correct_index];
+                        if (correctBtn) correctBtn.classList.add("correct");
+                    }
+                    exp.hidden = false;
+                });
+                opts.appendChild(btn);
+            });
+
+            card.appendChild(opts);
+            card.appendChild(exp);
+            quizBody.appendChild(card);
+        });
+    } catch {
+        quizBody.textContent = "Failed to generate quiz.";
+    }
+});
+
+closeQuizModal.addEventListener("click", () => {
+    quizModal.hidden = true;
+});
+
+// -------------------------
+// Table CSV/JSON Export, Inline Cite Click, Markdown Chat Export & Voice
+// -------------------------
+
+chatMessages.addEventListener("click", async (event) => {
+    const chip = event.target.closest(".prompt-chip");
+    if (chip) {
+        const prompt = chip.getAttribute("data-prompt");
+        if (prompt) submitQuestion(prompt);
+        return;
+    }
+
+    const citeBtn = event.target.closest(".inline-cite");
+    if (citeBtn) {
+        const citeIdx = citeBtn.getAttribute("data-cite");
+        const wrapper = citeBtn.closest(".message-wrapper");
+        const sourceCard = wrapper?.querySelector(`.source-card[data-cite-index="${citeIdx}"]`);
+        if (sourceCard) sourceCard.click();
+        return;
+    }
+
+    const exportBtn = event.target.closest(".table-export-btn");
+    if (exportBtn) {
+        const table = exportBtn.closest(".table-wrap")?.querySelector("table");
+        if (!table) return;
+        const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+        const rows = [...table.querySelectorAll("tbody tr")].map((tr) =>
+            [...tr.querySelectorAll("td")].map((td) => td.textContent.trim())
+        );
+
+        if (exportBtn.dataset.export === "csv") {
+            const csvLines = [headers, ...rows].map((r) =>
+                r.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(",")
+            );
+            const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "extracted-table.csv";
+            a.click();
+            URL.revokeObjectURL(url);
+        } else {
+            const jsonRows = rows.map((r) =>
+                Object.fromEntries(headers.map((h, i) => [h, r[i] ?? ""]))
+            );
+            await navigator.clipboard.writeText(JSON.stringify(jsonRows, null, 2));
+            exportBtn.textContent = "Copied!";
+            setTimeout(() => { exportBtn.textContent = "Copy JSON"; }, 1500);
+        }
+    }
+});
+
+exportChatButton.addEventListener("click", () => {
+    if (!conversationLog.length) return;
+    const mdParts = ["# TalktoPdfGPT Conversation\n"];
+    conversationLog.forEach((turn, idx) => {
+        mdParts.push(`## Q${idx + 1}: ${turn.question}\n`);
+        mdParts.push(`${turn.answer}\n`);
+        if (turn.sources.length) {
+            const refs = turn.sources.map((s) => `${s.filename || "PDF"} (Page ${s.page_number})`).join(", ");
+            mdParts.push(`*Sources: ${refs}*\n`);
+        }
+    });
+    const blob = new Blob([mdParts.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "talktopdfgpt-chat.md";
+    a.click();
+    URL.revokeObjectURL(url);
+});
+
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SpeechRecognition) {
+    voiceInputButton.title = "Voice input not supported in this browser";
+} else {
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-US";
+    recognition.interimResults = false;
+
+    voiceInputButton.addEventListener("click", () => {
+        voiceInputButton.classList.add("recording");
+        recognition.start();
+    });
+
+    recognition.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript || "";
+        if (transcript) {
+            questionInput.value = transcript;
+            questionInput.focus();
+        }
+    };
+
+    recognition.onend = () => {
+        voiceInputButton.classList.remove("recording");
+    };
+}
+
 questionForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     await submitQuestion(questionInput.value.trim());
 });
 
-chatMessages.addEventListener("click", (event) => {
-    const chip = event.target.closest(".prompt-chip");
-    if (!chip) return;
-    const prompt = chip.getAttribute("data-prompt");
-    if (prompt) {
-        submitQuestion(prompt);
-    }
-});
-
 clearChatButton.addEventListener("click", () => {
     questionInput.value = "";
     chatHistory = [];
+    conversationLog = [];
+    exportChatButton.disabled = true;
     renderEmptyChat();
 });
 

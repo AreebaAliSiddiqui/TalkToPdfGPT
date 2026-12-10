@@ -69,7 +69,7 @@ def test_build_generation_prompt_includes_filename_and_history():
     chunks = [{"page_number": 4, "text": "Key finding.", "filename": "study.pdf"}]
     history = [{"role": "user", "content": "Hi"}]
     prompt = _build_generation_prompt("Explain it", chunks, history=history)
-    assert "[study.pdf] Page 4:" in prompt
+    assert "[1] (study.pdf, Page 4):" in prompt
     assert "CONVERSATION HISTORY:" in prompt
     assert "USER QUESTION:\nExplain it" in prompt
 

@@ -15,14 +15,23 @@ from config import (
     RATE_LIMIT_WINDOW_SECONDS,
 )
 from generation.generator import (
+    compute_groundedness,
     generate_answer,
     generate_answer_stream,
+    generate_document_insights,
+    generate_document_quiz,
     rewrite_query_with_history,
 )
 from pipeline.ingest import ingest_pdf
-from retrieval.retriever import retrieve
+from retrieval.retriever import retrieve, retrieve_per_document
 from security import SlidingWindowRateLimiter, is_valid_pdf_stream, verify_bearer_token
-from vectorstore.chroma_store import delete_document, get_collection, list_documents
+from storage.pdf_store import render_pdf_page_png
+from vectorstore.chroma_store import (
+    delete_document,
+    get_collection,
+    get_document_chunks,
+    list_documents,
+)
 
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
@@ -113,15 +122,27 @@ def _parse_ask_payload(data):
     return question, target_docs, history
 
 
+def _parse_ask_options(data):
+    if not isinstance(data, dict):
+        return "general", False, None
+    persona = data.get("persona") or "general"
+    compare_mode = bool(data.get("compare_mode", False))
+    json_schema = data.get("json_schema")
+    return persona, compare_mode, json_schema
+
+
 def _format_sources(retrieved_chunks):
     sources = []
-    for chunk in retrieved_chunks:
+    for idx, chunk in enumerate(retrieved_chunks, start=1):
         text = chunk.get("text", "")
         snippet = text[:220].strip() + ("..." if len(text) > 220 else "")
         source = {
+            "index": idx,
             "page_number": chunk["page_number"],
             "chunk_number": chunk["chunk_number"],
         }
+        if chunk.get("document_id"):
+            source["document_id"] = chunk["document_id"]
         if chunk.get("filename"):
             source["filename"] = chunk["filename"]
         if snippet:
@@ -186,6 +207,51 @@ def remove_document(document_id):
     return jsonify({"message": "Document deleted"})
 
 
+@app.route("/documents/<document_id>/page/<int:page_number>", methods=["GET"])
+def get_document_page_preview(document_id, page_number):
+    try:
+        png_bytes = render_pdf_page_png(document_id, page_number)
+    except FileNotFoundError:
+        return jsonify({"error": "PDF file preview not available for this document."}), 404
+    except IndexError as e:
+        return jsonify({"error": str(e)}), 404
+    except Exception:
+        logger.exception("Failed to render page %s of %s", page_number, document_id)
+        return jsonify({"error": "Unable to render PDF page."}), 500
+
+    return Response(png_bytes, mimetype="image/png")
+
+
+@app.route("/documents/<document_id>/insights", methods=["POST"])
+def get_document_insights(document_id):
+    chunks = get_document_chunks(document_id)
+    if not chunks:
+        return jsonify({"error": "Document not found"}), 404
+
+    try:
+        insights = generate_document_insights(chunks)
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 503
+    return jsonify(insights)
+
+
+@app.route("/documents/<document_id>/quiz", methods=["POST"])
+def get_document_quiz(document_id):
+    chunks = get_document_chunks(document_id)
+    if not chunks:
+        return jsonify({"error": "Document not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    num_questions = data.get("num_questions", 4) if isinstance(data, dict) else 4
+    num_questions = max(1, min(8, int(num_questions)))
+
+    try:
+        quiz = generate_document_quiz(chunks, num_questions=num_questions)
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 503
+    return jsonify(quiz)
+
+
 @app.route("/upload", methods=["POST"])
 def upload_pdf():
     file = request.files.get("file")
@@ -234,6 +300,7 @@ def upload_pdf():
 def ask_question():
     data = request.get_json(silent=True) or {}
     question, target_docs, history = _parse_ask_payload(data)
+    persona, compare_mode, json_schema = _parse_ask_options(data)
 
     if not question:
         return jsonify({"error": "No question provided"}), 400
@@ -242,9 +309,13 @@ def ask_question():
         return jsonify({"error": "No document selected"}), 400
 
     search_query = rewrite_query_with_history(question, history) if history else question
+    is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
 
     try:
-        retrieved_chunks = retrieve(search_query, target_docs)
+        if is_compare:
+            retrieved_chunks = retrieve_per_document(search_query, target_docs)
+        else:
+            retrieved_chunks = retrieve(search_query, target_docs)
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
     except Exception:
@@ -257,8 +328,15 @@ def ask_question():
         return jsonify({"answer": NO_ANSWER_MESSAGE})
 
     try:
-        if history:
-            answer = generate_answer(question, retrieved_chunks, history=history)
+        if history or persona != "general" or is_compare or json_schema:
+            answer = generate_answer(
+                question,
+                retrieved_chunks,
+                history=history,
+                persona=persona,
+                compare_mode=is_compare,
+                json_schema=json_schema,
+            )
         else:
             answer = generate_answer(question, retrieved_chunks)
     except RuntimeError as e:
@@ -272,6 +350,7 @@ def ask_question():
     return jsonify({
         "answer": answer,
         "sources": _format_sources(retrieved_chunks),
+        "groundedness": compute_groundedness(retrieved_chunks, answer),
     })
 
 
@@ -279,6 +358,7 @@ def ask_question():
 def ask_question_stream():
     data = request.get_json(silent=True) or {}
     question, target_docs, history = _parse_ask_payload(data)
+    persona, compare_mode, json_schema = _parse_ask_options(data)
 
     if not question:
         return jsonify({"error": "No question provided"}), 400
@@ -287,9 +367,13 @@ def ask_question_stream():
         return jsonify({"error": "No document selected"}), 400
 
     search_query = rewrite_query_with_history(question, history) if history else question
+    is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
 
     try:
-        retrieved_chunks = retrieve(search_query, target_docs)
+        if is_compare:
+            retrieved_chunks = retrieve_per_document(search_query, target_docs)
+        else:
+            retrieved_chunks = retrieve(search_query, target_docs)
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
     except Exception:
@@ -301,15 +385,25 @@ def ask_question_stream():
     def event_stream():
         if not retrieved_chunks:
             yield f"data: {json.dumps({'type': 'token', 'text': NO_ANSWER_MESSAGE})}\n\n"
-            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'groundedness': compute_groundedness([], '')})}\n\n"
             return
 
         yield f"data: {json.dumps({'type': 'sources', 'sources': _format_sources(retrieved_chunks)})}\n\n"
 
+        accumulated = []
         try:
-            for token in generate_answer_stream(question, retrieved_chunks, history=history):
+            for token in generate_answer_stream(
+                question,
+                retrieved_chunks,
+                history=history,
+                persona=persona,
+                compare_mode=is_compare,
+                json_schema=json_schema,
+            ):
+                accumulated.append(token)
                 yield f"data: {json.dumps({'type': 'token', 'text': token})}\n\n"
-            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+            groundedness = compute_groundedness(retrieved_chunks, "".join(accumulated))
+            yield f"data: {json.dumps({'type': 'done', 'groundedness': groundedness})}\n\n"
         except RuntimeError as e:
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
         except Exception:
