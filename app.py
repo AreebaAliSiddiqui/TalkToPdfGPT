@@ -14,6 +14,18 @@ from config import (
     RATE_LIMIT_REQUESTS,
     RATE_LIMIT_WINDOW_SECONDS,
 )
+from db.database import (
+    check_db_health,
+    db_delete_document,
+    db_list_documents,
+    ensure_conversation,
+    get_cached_insights,
+    get_conversation_messages,
+    is_db_configured,
+    list_conversations,
+    save_cached_insights,
+    save_message,
+)
 from generation.generator import (
     compute_groundedness,
     generate_answer,
@@ -177,16 +189,27 @@ def ready():
         logger.exception("Readiness check failed: vector store unreachable")
         return jsonify({"status": "not_ready", "reason": "vector_store_unavailable"}), 503
 
-    if not has_api_key:
-        return jsonify({"status": "not_ready", "reason": "missing_api_key"}), 503
+    db_status = "disabled"
+    if is_db_configured():
+        try:
+            check_db_health()
+            db_status = "connected"
+        except Exception:
+            logger.exception("Readiness check failed: database unreachable")
+            return jsonify({"status": "not_ready", "reason": "database_unavailable"}), 503
 
-    return jsonify({"status": "ready", "indexed_chunks": chunk_count}), 200
+    if not has_api_key:
+        return jsonify({"status": "not_ready", "reason": "missing_api_key", "database": db_status}), 503
+
+    return jsonify({"status": "ready", "indexed_chunks": chunk_count, "database": db_status}), 200
 
 
 @app.route("/documents", methods=["GET"])
 def get_documents():
     try:
-        documents = list_documents()
+        documents = db_list_documents() if is_db_configured() else []
+        if not documents:
+            documents = list_documents()
     except Exception:
         logger.exception("Failed to list documents")
         return jsonify({"error": "Unable to load documents."}), 500
@@ -196,7 +219,9 @@ def get_documents():
 @app.route("/documents/<document_id>", methods=["DELETE"])
 def remove_document(document_id):
     try:
-        deleted = delete_document(document_id)
+        deleted_chroma = delete_document(document_id)
+        deleted_db = db_delete_document(document_id) if is_db_configured() else False
+        deleted = deleted_chroma or deleted_db
     except Exception:
         logger.exception("Failed to delete document %s", document_id)
         return jsonify({"error": "Unable to delete document."}), 500
@@ -205,6 +230,31 @@ def remove_document(document_id):
         return jsonify({"error": "Document not found"}), 404
 
     return jsonify({"message": "Document deleted"})
+
+
+@app.route("/conversations", methods=["GET"])
+def get_conversations():
+    if not is_db_configured():
+        return jsonify({"conversations": []})
+    try:
+        return jsonify({"conversations": list_conversations()})
+    except Exception:
+        logger.exception("Failed to list conversations")
+        return jsonify({"error": "Unable to load conversations."}), 500
+
+
+@app.route("/conversations/<conversation_id>", methods=["GET"])
+def get_conversation_detail(conversation_id):
+    if not is_db_configured():
+        return jsonify({"conversation_id": conversation_id, "messages": []})
+    try:
+        return jsonify({
+            "conversation_id": conversation_id,
+            "messages": get_conversation_messages(conversation_id),
+        })
+    except Exception:
+        logger.exception("Failed to load conversation %s", conversation_id)
+        return jsonify({"error": "Unable to load conversation."}), 500
 
 
 @app.route("/documents/<document_id>/page/<int:page_number>", methods=["GET"])
@@ -224,6 +274,11 @@ def get_document_page_preview(document_id, page_number):
 
 @app.route("/documents/<document_id>/insights", methods=["POST"])
 def get_document_insights(document_id):
+    if is_db_configured():
+        cached = get_cached_insights(document_id)
+        if cached:
+            return jsonify(cached)
+
     chunks = get_document_chunks(document_id)
     if not chunks:
         return jsonify({"error": "Document not found"}), 404
@@ -232,6 +287,9 @@ def get_document_insights(document_id):
         insights = generate_document_insights(chunks)
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
+
+    if is_db_configured():
+        save_cached_insights(document_id, insights)
     return jsonify(insights)
 
 
@@ -347,11 +405,23 @@ def ask_question():
             "error": "Something went wrong while generating the answer."
         }), 500
 
-    return jsonify({
+    sources = _format_sources(retrieved_chunks)
+    groundedness = compute_groundedness(retrieved_chunks, answer)
+
+    conv_id = None
+    if is_db_configured():
+        conv_id = ensure_conversation(data.get("conversation_id") if isinstance(data, dict) else None, title=question[:80])
+        save_message(conv_id, "user", question)
+        save_message(conv_id, "assistant", answer, sources=sources, groundedness=groundedness)
+
+    payload = {
         "answer": answer,
-        "sources": _format_sources(retrieved_chunks),
-        "groundedness": compute_groundedness(retrieved_chunks, answer),
-    })
+        "sources": sources,
+        "groundedness": groundedness,
+    }
+    if conv_id:
+        payload["conversation_id"] = conv_id
+    return jsonify(payload)
 
 
 @app.route("/ask/stream", methods=["POST"])
@@ -388,7 +458,8 @@ def ask_question_stream():
             yield f"data: {json.dumps({'type': 'done', 'groundedness': compute_groundedness([], '')})}\n\n"
             return
 
-        yield f"data: {json.dumps({'type': 'sources', 'sources': _format_sources(retrieved_chunks)})}\n\n"
+        sources = _format_sources(retrieved_chunks)
+        yield f"data: {json.dumps({'type': 'sources', 'sources': sources})}\n\n"
 
         accumulated = []
         try:
@@ -402,8 +473,20 @@ def ask_question_stream():
             ):
                 accumulated.append(token)
                 yield f"data: {json.dumps({'type': 'token', 'text': token})}\n\n"
-            groundedness = compute_groundedness(retrieved_chunks, "".join(accumulated))
-            yield f"data: {json.dumps({'type': 'done', 'groundedness': groundedness})}\n\n"
+            full_answer = "".join(accumulated)
+            groundedness = compute_groundedness(retrieved_chunks, full_answer)
+            conv_id = None
+            if is_db_configured():
+                conv_id = ensure_conversation(
+                    data.get("conversation_id") if isinstance(data, dict) else None,
+                    title=question[:80],
+                )
+                save_message(conv_id, "user", question)
+                save_message(conv_id, "assistant", full_answer, sources=sources, groundedness=groundedness)
+            done_payload = {"type": "done", "groundedness": groundedness}
+            if conv_id:
+                done_payload["conversation_id"] = conv_id
+            yield f"data: {json.dumps(done_payload)}\n\n"
         except RuntimeError as e:
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
         except Exception:

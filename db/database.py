@@ -1,0 +1,252 @@
+from contextlib import contextmanager
+import json
+import logging
+import os
+import uuid
+
+import psycopg2
+from psycopg2.extras import RealDictCursor
+
+logger = logging.getLogger(__name__)
+
+_SCHEMA_INITIALIZED = False
+
+
+def get_database_url() -> str:
+    return os.getenv("DATABASE_URL", "").strip()
+
+
+def is_db_configured() -> bool:
+    return bool(get_database_url())
+
+
+@contextmanager
+def get_connection():
+    """Yield a PostgreSQL connection with automatic commit/rollback and close."""
+    url = get_database_url()
+    if not url:
+        raise RuntimeError("DATABASE_URL is not configured.")
+    conn = psycopg2.connect(url)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> bool:
+    """Create application tables in PostgreSQL if they do not exist."""
+    global _SCHEMA_INITIALIZED
+    if not is_db_configured():
+        return False
+
+    ddl = """
+    CREATE TABLE IF NOT EXISTS documents (
+        document_id TEXT PRIMARY KEY,
+        filename TEXT NOT NULL,
+        document_hash TEXT UNIQUE NOT NULL,
+        page_count INTEGER NOT NULL DEFAULT 0,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY,
+        title TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+        id BIGSERIAL PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        sources_json JSONB,
+        groundedness_json JSONB,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS document_insights (
+        document_id TEXT PRIMARY KEY REFERENCES documents(document_id) ON DELETE CASCADE,
+        insights_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(ddl)
+
+    _SCHEMA_INITIALIZED = True
+    return True
+
+
+def _ensure_schema():
+    if is_db_configured() and not _SCHEMA_INITIALIZED:
+        init_db()
+
+
+def check_db_health() -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            return cur.fetchone()[0] == 1
+
+
+def upsert_document(document_id: str, filename: str, document_hash: str, page_count: int, chunk_count: int) -> None:
+    if not is_db_configured():
+        return
+    _ensure_schema()
+    sql = """
+    INSERT INTO documents (document_id, filename, document_hash, page_count, chunk_count)
+    VALUES (%s, %s, %s, %s, %s)
+    ON CONFLICT (document_id) DO UPDATE SET
+        filename = EXCLUDED.filename,
+        page_count = EXCLUDED.page_count,
+        chunk_count = EXCLUDED.chunk_count;
+    """
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (document_id, filename, document_hash, page_count, chunk_count))
+
+
+def db_list_documents() -> list[dict]:
+    if not is_db_configured():
+        return []
+    _ensure_schema()
+    sql = """
+    SELECT document_id, filename, page_count, chunk_count,
+           to_char(uploaded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS uploaded_at
+    FROM documents
+    ORDER BY uploaded_at DESC;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql)
+            return [dict(row) for row in cur.fetchall()]
+
+
+def db_delete_document(document_id: str) -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM documents WHERE document_id = %s", (document_id,))
+            return cur.rowcount > 0
+
+
+def ensure_conversation(conversation_id: str | None = None, title: str | None = None) -> str:
+    conv_id = conversation_id or str(uuid.uuid4())
+    if not is_db_configured():
+        return conv_id
+    _ensure_schema()
+    sql = """
+    INSERT INTO conversations (id, title)
+    VALUES (%s, %s)
+    ON CONFLICT (id) DO UPDATE SET updated_at = NOW();
+    """
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (conv_id, title))
+    return conv_id
+
+
+def save_message(
+    conversation_id: str,
+    role: str,
+    content: str,
+    sources: list | None = None,
+    groundedness: dict | None = None,
+) -> None:
+    if not is_db_configured():
+        return
+    _ensure_schema()
+    sql = """
+    INSERT INTO messages (conversation_id, role, content, sources_json, groundedness_json)
+    VALUES (%s, %s, %s, %s::jsonb, %s::jsonb);
+    """
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql,
+                (
+                    conversation_id,
+                    role,
+                    content,
+                    json.dumps(sources) if sources is not None else None,
+                    json.dumps(groundedness) if groundedness is not None else None,
+                ),
+            )
+
+
+def list_conversations(limit: int = 20) -> list[dict]:
+    if not is_db_configured():
+        return []
+    _ensure_schema()
+    sql = """
+    SELECT id, title,
+           to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+    FROM conversations
+    ORDER BY updated_at DESC
+    LIMIT %s;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, (limit,))
+            return [dict(row) for row in cur.fetchall()]
+
+
+def get_conversation_messages(conversation_id: str) -> list[dict]:
+    if not is_db_configured():
+        return []
+    _ensure_schema()
+    sql = """
+    SELECT role, content, sources_json AS sources, groundedness_json AS groundedness,
+           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+    FROM messages
+    WHERE conversation_id = %s
+    ORDER BY id ASC;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, (conversation_id,))
+            return [dict(row) for row in cur.fetchall()]
+
+
+def get_cached_insights(document_id: str) -> dict | None:
+    if not is_db_configured():
+        return None
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT insights_json FROM document_insights WHERE document_id = %s",
+                (document_id,),
+            )
+            row = cur.fetchone()
+            return row["insights_json"] if row else None
+
+
+def save_cached_insights(document_id: str, insights: dict) -> None:
+    if not is_db_configured():
+        return
+    _ensure_schema()
+    sql = """
+    INSERT INTO document_insights (document_id, insights_json)
+    VALUES (%s, %s::jsonb)
+    ON CONFLICT (document_id) DO UPDATE SET insights_json = EXCLUDED.insights_json;
+    """
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, (document_id, json.dumps(insights)))
+    except Exception:
+        logger.warning("Skipping insights cache for %s (document not in DB)", document_id, exc_info=True)
