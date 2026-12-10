@@ -136,19 +136,6 @@
                 </div>
 
                 <div class="chat-controls">
-                    <select id="persona-select" class="persona-select" aria-label="Assistant persona">
-                        <option value="general">General</option>
-                        <option value="research">Research Analyst</option>
-                        <option value="legal">Legal Reviewer</option>
-                        <option value="tutor">Study Tutor</option>
-                        <option value="json">Structured JSON</option>
-                    </select>
-
-                    <label id="compare-toggle-wrap" class="compare-toggle" hidden>
-                        <input type="checkbox" id="compare-mode-checkbox">
-                        <span>Compare PDFs</span>
-                    </label>
-
                     <button id="export-chat" type="button" class="secondary-button" disabled>
                         Export .md
                     </button>
@@ -193,6 +180,27 @@
             </div>
 
             <div class="question-area">
+                <div class="composer-toolbar">
+                    <div class="composer-toolbar-left">
+                        <label for="persona-select" class="toolbar-label">Mode</label>
+                        <div class="select-wrap">
+                            <select id="persona-select" class="persona-select" aria-label="Assistant persona">
+                                <option value="general">General Assistant</option>
+                                <option value="research">Research Analyst</option>
+                                <option value="legal">Legal Reviewer</option>
+                                <option value="tutor">Study Tutor</option>
+                                <option value="json">Structured JSON</option>
+                            </select>
+                        </div>
+
+                        <label id="compare-toggle-wrap" class="compare-toggle" hidden>
+                            <input type="checkbox" id="compare-mode-checkbox">
+                            <span>Compare PDFs</span>
+                        </label>
+                    </div>
+                    <span class="composer-hint">Press <kbd>Enter</kbd> to send</span>
+                </div>
+
                 <form id="question-form" class="question-form">
                     <button
                         type="button"
