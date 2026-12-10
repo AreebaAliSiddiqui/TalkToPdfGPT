@@ -52,6 +52,52 @@ const closePreviewModal = document.getElementById("close-preview-modal");
 const quizModal = document.getElementById("quiz-modal");
 const quizBody = document.getElementById("quiz-body");
 const closeQuizModal = document.getElementById("close-quiz-modal");
+const themeToggle = document.getElementById("theme-toggle");
+
+// -------------------------
+// Theme Management
+// -------------------------
+
+function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("talktopdf-theme", theme);
+}
+
+const savedTheme = localStorage.getItem("talktopdf-theme");
+if (savedTheme) {
+    applyTheme(savedTheme);
+} else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+    applyTheme("dark");
+}
+
+if (themeToggle) {
+    themeToggle.addEventListener("click", () => {
+        const current = document.documentElement.getAttribute("data-theme");
+        applyTheme(current === "dark" ? "light" : "dark");
+    });
+}
+
+// Close modals on backdrop click or Escape
+[pagePreviewModal, quizModal].forEach((modal) => {
+    modal?.addEventListener("click", (event) => {
+        if (event.target === modal) {
+            modal.hidden = true;
+            if (modal === pagePreviewModal) pagePreviewImg.src = "";
+        }
+    });
+});
+
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+        if (!pagePreviewModal.hidden) {
+            pagePreviewModal.hidden = true;
+            pagePreviewImg.src = "";
+        }
+        if (!quizModal.hidden) {
+            quizModal.hidden = true;
+        }
+    }
+});
 
 // -------------------------
 // Helpers
