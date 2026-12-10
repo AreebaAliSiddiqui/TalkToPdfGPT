@@ -6,3 +6,4 @@ langchain-text-splitters==1.1.2
 pypdf==6.15.0
 python-dotenv==1.2.2
 gradio
+stripe>=8.0
