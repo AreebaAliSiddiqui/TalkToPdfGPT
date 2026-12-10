@@ -1,580 +1,630 @@
+// -------------------------
+// State
+// -------------------------
 
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
+let documents = [];
+let selectedDocumentIds = new Set();
+let chatHistory = [];
 
-    // -------------------------
-    // Active Document
-    // -------------------------
+// -------------------------
+// Elements
+// -------------------------
 
-    let activeDocumentId = null;
+const uploadForm = document.getElementById("upload-form");
+const fileInput = document.getElementById("pdf-file");
+const dropzone = document.getElementById("dropzone");
+const selectedFileInfo = document.getElementById("selected-file-info");
+const selectedFileName = document.getElementById("selected-file-name");
+const selectedFileSize = document.getElementById("selected-file-size");
+const uploadButton = document.getElementById("upload-button");
+const uploadStatus = document.getElementById("upload-status");
 
+const documentList = document.getElementById("document-list");
+const selectedCountBadge = document.getElementById("selected-count-badge");
 
-    // -------------------------
-    // Elements
-    // -------------------------
+const chatSubtitle = document.getElementById("chat-subtitle");
+const chatMessages = document.getElementById("chat-messages");
+const clearChatButton = document.getElementById("clear-chat");
+const questionForm = document.getElementById("question-form");
+const questionInput = document.getElementById("question");
+const askButton = document.getElementById("ask-button");
 
-    const uploadForm =
-        document.getElementById("upload-form");
+// -------------------------
+// Helpers
+// -------------------------
 
-    const fileInput =
-        document.getElementById("pdf-file");
+function formatBytes(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
-    const uploadStatus =
-        document.getElementById("upload-status");
-
-    const documentStatus =
-        document.getElementById("document-status");
-
-    const questionForm =
-        document.getElementById("question-form");
-
-    const questionInput =
-        document.getElementById("question");
-
-    const chatMessages =
-        document.getElementById("chat-messages");
-
-    const emptyChat =
-        document.getElementById("empty-chat");
-
-    const clearChatButton =
-    document.getElementById("clear-chat");
-
-    const askButton =
-    questionForm.querySelector("button");
-
-    const activeDocumentName =
-    document.getElementById("active-document-name");
-
-    const replaceDocumentButton =
-    document.getElementById("replace-document-button");
-
-    function setUploadStatus(message, statusType) {
-
+function setUploadStatus(message, statusType) {
     uploadStatus.textContent = message;
-
-    uploadStatus.classList.remove(
-        "status-processing",
-        "status-success",
-        "status-error"
-    );
-
+    uploadStatus.classList.remove("status-processing", "status-success", "status-error");
     if (statusType) {
         uploadStatus.classList.add(statusType);
     }
 }
-    // -------------------------
-    // PDF Upload
-    // -------------------------
 
-    uploadForm.addEventListener(
-        "submit",
-        async (event) => {
+function updateChatAvailability() {
+    const count = selectedDocumentIds.size;
+    const enabled = count > 0;
 
-            event.preventDefault();
+    questionInput.disabled = !enabled;
+    askButton.disabled = !enabled;
+    selectedCountBadge.textContent = `${count} selected`;
 
-            const file = fileInput.files[0];
-
-            if (!file) {
-
-                uploadStatus.textContent =
-                    "Please select a PDF.";
-
-                return;
-            }
-
-            setUploadStatus(
-    "Uploading and processing PDF...",
-    "status-processing"
-);
-
-            documentStatus.style.display = "none";
-
-            const formData = new FormData();
-
-            formData.append("file", file);
-
-            const uploadButton =
-    uploadForm.querySelector("button");
-
-
-            try {
-
-                uploadButton.disabled = true;
-uploadButton.textContent = "Processing...";
-                const response = await fetch(
-                    "/upload",
-                    {
-                        method: "POST",
-                        body: formData
-                    }
-                );
-
-                const result =
-                    await response.json();
-
-
-                if (!response.ok) {
-
-                   setUploadStatus(
-    result.error || "Upload failed.",
-    "status-error"
-); 
-
-                    return;
-                }
-
-
-                activeDocumentId =
-                    result.document_id;
-
-                activeDocumentName.textContent =
-    file.name;
-
-
-                setUploadStatus(
-    "PDF uploaded successfully!",
-    "status-success"
-);
-
-
-                documentStatus.style.display =
-                    "block";
-
-
-                console.log(
-                    "Active document ID:",
-                    activeDocumentId
-                );
-
-
-            } catch (error) {
-
-                setUploadStatus(
-    "Something went wrong while uploading the PDF.",
-    "status-error"
-);
-
-                console.error(error);
-            }
-            finally{
-                uploadButton.disabled = false;
-uploadButton.textContent = "Upload PDF";
-            }
-        }
-    );
-
-    replaceDocumentButton.addEventListener(
-    "click",
-    () => {
-
-        activeDocumentId = null;
-
-        activeDocumentName.textContent = "";
-
-        documentStatus.style.display = "none";
-
-        fileInput.value = "";
-
-        chatMessages.innerHTML = `
-            <div
-                id="empty-chat"
-                class="empty-chat"
-            >
-                <p>
-                    Upload a PDF to start chatting with it.
-                </p>
-            </div>
-        `;
-
-        uploadStatus.textContent = "";
-
-        questionInput.value = "";
-
-        console.log("Active document cleared.");
+    if (!enabled) {
+        questionInput.placeholder = "Select a PDF first to ask a question...";
+        chatSubtitle.textContent = "Upload or select a PDF to begin";
+    } else if (count === 1) {
+        const docId = [...selectedDocumentIds][0];
+        const doc = documents.find((d) => d.document_id === docId);
+        const name = doc ? doc.filename : "Active PDF";
+        questionInput.placeholder = "Ask something about your PDF...";
+        chatSubtitle.textContent = `Chatting with: ${name}`;
+    } else {
+        questionInput.placeholder = `Ask across ${count} selected PDFs...`;
+        chatSubtitle.textContent = `Chatting across ${count} PDFs`;
     }
-);
 
-    // -------------------------
-    // Ask Question
-    // -------------------------
-
-    questionForm.addEventListener(
-        "submit",
-        async (event) => {
-
-            event.preventDefault();
-
-            const question =
-                questionInput.value.trim();
-
-
-            if (!activeDocumentId) {
-
-                addMessage(
-                    "Please upload a PDF first.",
-                    "ai-message"
-                );
-
-                return;
-            }
-
-
-            if (!question) {
-
-                return;
-            }
-
-
-            addMessage(
-                question,
-                "user-message"
-            );
-
-
-            questionInput.value = "";
-
-
-           const loadingMessage =
-    addMessage(
-        "Thinking...",
-        "ai-message loading-message"
-    );
-
-            try {
-                const askButton =
-    questionForm.querySelector("button");
-
-askButton.disabled = true;
-askButton.textContent = "Thinking...";
-                const response =
-                    await fetch(
-                        "/ask",
-                        {
-                            method: "POST",
-
-                            headers: {
-                                "Content-Type":
-                                    "application/json"
-                            },
-
-                            body: JSON.stringify({
-                                question: question,
-                                document_id:
-                                    activeDocumentId
-                            })
-                        }
-                    );
-
-
-                const result =
-                    await response.json();
-
-                if (!response.ok) {
-
-                   setMessageError(
-    loadingMessage,
-    result.error ||
-    "Unable to answer the question."
-);
-
-                    return;
-                }
-
-
-                loadingMessage.textContent =
-    result.answer;
-
-if (result.sources) {
-
-    const messageWrapper =
-        loadingMessage.parentElement;
-
-    addSources(
-        messageWrapper,
-        result.sources
-    );
+    const starterPrompts = document.getElementById("starter-prompts");
+    if (starterPrompts) {
+        starterPrompts.hidden = !enabled;
+    }
 }
 
-function addSources(wrapper, sources) {
+function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
+}
 
-    if (!sources || sources.length === 0) {
+function renderMarkdownSafe(rawText) {
+    const escaped = escapeHtml(rawText);
+    const lines = escaped.split(/\r?\n/);
+    const htmlParts = [];
+    let inList = false;
+
+    const formatInline = (line) =>
+        line
+            .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+            .replace(/`([^`]+)`/g, "<code>$1</code>");
+
+    for (const line of lines) {
+        const bulletMatch = line.match(/^\s*[-*]\s+(.+)$/);
+        if (bulletMatch) {
+            if (!inList) {
+                htmlParts.push("<ul>");
+                inList = true;
+            }
+            htmlParts.push(`<li>${formatInline(bulletMatch[1])}</li>`);
+        } else {
+            if (inList) {
+                htmlParts.push("</ul>");
+                inList = false;
+            }
+            if (line.trim() === "") {
+                continue;
+            }
+            htmlParts.push(`<p>${formatInline(line)}</p>`);
+        }
+    }
+
+    if (inList) {
+        htmlParts.push("</ul>");
+    }
+
+    return htmlParts.join("") || `<p>${escaped}</p>`;
+}
+
+function renderEmptyChat() {
+    const enabled = selectedDocumentIds.size > 0;
+    chatMessages.innerHTML = `
+        <div id="empty-chat" class="empty-chat">
+            <div class="empty-icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                </svg>
+            </div>
+            <p class="empty-chat-title">Start a grounded conversation</p>
+            <p class="empty-chat-desc">
+                ${enabled
+                    ? "Ask a question below or pick a starter prompt."
+                    : "Upload or select one or more PDFs on the left to ask questions with page-level citations."}
+            </p>
+            <div id="starter-prompts" class="starter-prompts" ${enabled ? "" : "hidden"}>
+                <button type="button" class="prompt-chip" data-prompt="Summarize the selected document(s).">
+                    Summarize document(s)
+                </button>
+                <button type="button" class="prompt-chip" data-prompt="What are the key takeaways?">
+                    What are the key takeaways?
+                </button>
+                <button type="button" class="prompt-chip" data-prompt="List the main topics covered.">
+                    List the main topics covered
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+// -------------------------
+// Document Library
+// -------------------------
+
+function renderDocumentList() {
+    if (!documents.length) {
+        documentList.innerHTML = '<p class="library-empty">No PDFs uploaded yet.</p>';
+        updateChatAvailability();
         return;
     }
 
-    const existingSources =
-        wrapper.querySelector(".message-sources");
+    documentList.innerHTML = "";
+    documents.forEach((doc) => {
+        const isSelected = selectedDocumentIds.has(doc.document_id);
 
-    if (existingSources) {
-        existingSources.remove();
-    }
+        const item = document.createElement("div");
+        item.classList.add("doc-item");
+        if (isSelected) item.classList.add("selected");
 
-    const sourcesElement =
-        document.createElement("div");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.classList.add("doc-checkbox");
+        checkbox.checked = isSelected;
+        checkbox.setAttribute("aria-label", `Select ${doc.filename}`);
 
-    sourcesElement.classList.add(
-        "message-sources"
-    );
+        const info = document.createElement("div");
+        info.classList.add("doc-info");
 
-    const sourcesTitle =
-        document.createElement("div");
+        const nameEl = document.createElement("div");
+        nameEl.classList.add("doc-name");
+        nameEl.textContent = doc.filename;
+        nameEl.title = doc.filename;
 
-    sourcesTitle.classList.add(
-        "sources-title"
-    );
+        const metaEl = document.createElement("div");
+        metaEl.classList.add("doc-meta");
+        metaEl.textContent = `${doc.page_count} page${doc.page_count === 1 ? "" : "s"} · ${doc.chunk_count} chunks`;
 
-    sourcesTitle.textContent = "Sources";
+        info.appendChild(nameEl);
+        info.appendChild(metaEl);
 
-    sourcesElement.appendChild(
-        sourcesTitle
-    );
+        const toggleSelection = () => {
+            if (selectedDocumentIds.has(doc.document_id)) {
+                selectedDocumentIds.delete(doc.document_id);
+            } else {
+                selectedDocumentIds.add(doc.document_id);
+            }
+            renderDocumentList();
+        };
 
-    sources.forEach((source) => {
+        checkbox.addEventListener("change", toggleSelection);
+        info.addEventListener("click", toggleSelection);
 
-        const sourceItem =
-            document.createElement("span");
+        const deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.classList.add("doc-delete-btn");
+        deleteBtn.textContent = "×";
+        deleteBtn.title = `Delete ${doc.filename}`;
+        deleteBtn.setAttribute("aria-label", `Delete ${doc.filename}`);
+        deleteBtn.addEventListener("click", async (event) => {
+            event.stopPropagation();
+            await deleteDocumentById(doc.document_id);
+        });
 
-        sourceItem.classList.add(
-            "source-item"
-        );
-
-        sourceItem.textContent =
-            `Page ${source.page_number}`;
-
-        sourcesElement.appendChild(
-            sourceItem
-        );
+        item.appendChild(checkbox);
+        item.appendChild(info);
+        item.appendChild(deleteBtn);
+        documentList.appendChild(item);
     });
 
-    wrapper.appendChild(
-        sourcesElement
-    );
+    updateChatAvailability();
 }
 
-if (result.sources && result.sources.length > 0) {
-    addSources(
-        loadingMessage.parentElement,
-        result.sources
-    );
-}
+async function loadDocuments(selectId = null) {
+    try {
+        const response = await fetch("/documents");
+        if (!response.ok) return;
+        const data = await response.json();
+        documents = data.documents || [];
 
+        // Drop any selected IDs that no longer exist
+        const validIds = new Set(documents.map((d) => d.document_id));
+        selectedDocumentIds = new Set([...selectedDocumentIds].filter((id) => validIds.has(id)));
 
-            } catch (error) {
-
-                const messages =
-                    chatMessages.querySelectorAll(
-                        ".ai-message"
-                    );
-
-                const loadingMessage =
-                    messages[messages.length - 1];
-
-                setMessageError(
-    loadingMessage,
-    "Something went wrong while asking the question."
-);
-
-                console.error(error);
-            } finally{
-                askButton.disabled = false;
-askButton.textContent = "Ask";
-            }
-
+        if (selectId && validIds.has(selectId)) {
+            selectedDocumentIds.add(selectId);
         }
-    );
 
-
-    // -------------------------
-    // Add Chat Message
-    // -------------------------
-
- function addMessage(text, className, sources = []) {
-
-    const currentEmptyChat =
-    document.getElementById("empty-chat");
-
-if (currentEmptyChat) {
-    currentEmptyChat.remove();
+        renderDocumentList();
+    } catch (error) {
+        console.error("Failed to load documents:", error);
+    }
 }
 
-    const wrapper =
-        document.createElement("div");
+async function deleteDocumentById(documentId) {
+    try {
+        const response = await fetch(`/documents/${encodeURIComponent(documentId)}`, {
+            method: "DELETE",
+        });
+        if (!response.ok) return;
 
-    const message =
-        document.createElement("div");
+        selectedDocumentIds.delete(documentId);
+        await loadDocuments();
+        if (selectedDocumentIds.size === 0) {
+            chatHistory = [];
+            renderEmptyChat();
+        }
+    } catch (error) {
+        console.error("Failed to delete document:", error);
+    }
+}
 
-    const label =
-        document.createElement("div");
+// -------------------------
+// Drag & Drop + File Input
+// -------------------------
 
+function handleSelectedFile(file) {
+    if (!file) {
+        selectedFileInfo.hidden = true;
+        uploadButton.disabled = true;
+        return;
+    }
 
-    wrapper.classList.add(
-        "message-wrapper"
-    );
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+        setUploadStatus("Only PDF files are allowed.", "status-error");
+        selectedFileInfo.hidden = true;
+        uploadButton.disabled = true;
+        fileInput.value = "";
+        return;
+    }
 
+    if (file.size > MAX_PDF_BYTES) {
+        setUploadStatus("PDF exceeds the 10 MB size limit.", "status-error");
+        selectedFileInfo.hidden = true;
+        uploadButton.disabled = true;
+        fileInput.value = "";
+        return;
+    }
 
-   message.classList.add(
-    "message",
-    ...className.split(" ")
-);
+    setUploadStatus("", null);
+    selectedFileName.textContent = file.name;
+    selectedFileSize.textContent = formatBytes(file.size);
+    selectedFileInfo.hidden = false;
+    uploadButton.disabled = false;
+}
+
+fileInput.addEventListener("change", () => {
+    handleSelectedFile(fileInput.files[0]);
+});
+
+["dragenter", "dragover"].forEach((evt) => {
+    dropzone.addEventListener(evt, (event) => {
+        event.preventDefault();
+        dropzone.classList.add("drag-over");
+    });
+});
+
+["dragleave", "drop"].forEach((evt) => {
+    dropzone.addEventListener(evt, (event) => {
+        event.preventDefault();
+        dropzone.classList.remove("drag-over");
+    });
+});
+
+dropzone.addEventListener("drop", (event) => {
+    const files = event.dataTransfer?.files;
+    if (!files || files.length === 0) return;
+
+    const dt = new DataTransfer();
+    dt.items.add(files[0]);
+    fileInput.files = dt.files;
+    handleSelectedFile(files[0]);
+});
+
+// -------------------------
+// PDF Upload
+// -------------------------
+
+uploadForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const file = fileInput.files[0];
+    if (!file) {
+        setUploadStatus("Please select a PDF first.", "status-error");
+        return;
+    }
+
+    setUploadStatus("Uploading and processing PDF...", "status-processing");
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+        uploadButton.disabled = true;
+        uploadButton.textContent = "Processing...";
+
+        const response = await fetch("/upload", {
+            method: "POST",
+            body: formData,
+        });
+
+        let result = {};
+        try {
+            result = await response.json();
+        } catch {
+            // Non-JSON response fallback
+        }
+
+        if (!response.ok) {
+            setUploadStatus(result.error || `Upload failed (${response.status}).`, "status-error");
+            return;
+        }
+
+        fileInput.value = "";
+        selectedFileInfo.hidden = true;
+        setUploadStatus("PDF ready! You can ask questions now.", "status-success");
+
+        await loadDocuments(result.document_id);
+        if (chatHistory.length === 0) {
+            renderEmptyChat();
+        }
+        questionInput.focus();
+    } catch (error) {
+        setUploadStatus("Network error while uploading the PDF.", "status-error");
+        console.error(error);
+    } finally {
+        uploadButton.disabled = !fileInput.files[0];
+        uploadButton.textContent = "Upload & Process PDF";
+    }
+});
+
+// -------------------------
+// Chat, Streaming & Sources
+// -------------------------
+
+function addMessage(text, className) {
+    const currentEmptyChat = document.getElementById("empty-chat");
+    if (currentEmptyChat) {
+        currentEmptyChat.remove();
+    }
+
+    const wrapper = document.createElement("div");
+    wrapper.classList.add("message-wrapper");
+
+    const metaRow = document.createElement("div");
+    metaRow.classList.add("message-meta-row");
+
+    const label = document.createElement("div");
+    label.classList.add("message-label");
+
+    const message = document.createElement("div");
+    message.classList.add("message", ...className.split(" "));
 
     if (className === "user-message") {
-
         wrapper.classList.add("user");
-
         label.textContent = "You";
-
+        message.textContent = text;
     } else {
-
         wrapper.classList.add("ai");
-
         label.textContent = "TalktoPdfGPT";
+        message.textContent = text;
     }
 
-
-    label.classList.add(
-        "message-label"
-    );
-
-
-    message.textContent = text;
-
-    if (
-    className === "ai-message" &&
-    sources.length > 0
-) {
-    const sourcesElement =
-        document.createElement("div");
-
-    sourcesElement.classList.add("message-sources");
-
-    const sourcesTitle =
-        document.createElement("div");
-
-    sourcesTitle.classList.add("sources-title");
-
-    sourcesTitle.textContent = "Sources";
-
-    sourcesElement.appendChild(sourcesTitle);
-
-    sources.forEach((source) => {
-
-        const sourceItem =
-            document.createElement("span");
-
-        sourceItem.classList.add("source-item");
-
-        sourceItem.textContent =
-            `Page ${source.page_number}`;
-
-        sourcesElement.appendChild(sourceItem);
-    });
-
-    wrapper.appendChild(sourcesElement);
-}
-
-    wrapper.appendChild(label);
+    metaRow.appendChild(label);
+    wrapper.appendChild(metaRow);
     wrapper.appendChild(message);
-
     chatMessages.appendChild(wrapper);
-
-
-    chatMessages.scrollTop =
-        chatMessages.scrollHeight;
+    chatMessages.scrollTop = chatMessages.scrollHeight;
 
     return message;
-    }
-
-function addSources(wrapper, sources) {
-
-    const uniquePages = [
-        ...new Set(
-            sources.map(
-                source => source.page_number
-            )
-        )
-    ];
-
-    const sourcesContainer =
-        document.createElement("div");
-
-    sourcesContainer.classList.add(
-        "sources-container"
-    );
-
-    const sourcesTitle =
-        document.createElement("div");
-
-    sourcesTitle.classList.add(
-        "sources-title"
-    );
-
-    sourcesTitle.textContent =
-        "Sources";
-
-    sourcesContainer.appendChild(
-        sourcesTitle
-    );
-
-
-    const sourcesList =
-        document.createElement("div");
-
-    sourcesList.classList.add(
-        "sources-list"
-    );
-
-
-    uniquePages.forEach(pageNumber => {
-
-        const sourceCard =
-            document.createElement("div");
-
-        sourceCard.classList.add(
-            "source-card"
-        );
-
-        sourceCard.textContent =
-            `Page ${pageNumber}`;
-
-        sourcesList.appendChild(
-            sourceCard
-        );
-    });
-
-
-    sourcesContainer.appendChild(
-        sourcesList
-    );
-
-    wrapper.appendChild(
-        sourcesContainer
-    );
 }
 
+function attachCopyButton(wrapper, rawText) {
+    const metaRow = wrapper.querySelector(".message-meta-row");
+    if (!metaRow || metaRow.querySelector(".copy-button")) return;
 
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.classList.add("copy-button");
+    copyBtn.textContent = "Copy";
 
-     clearChatButton.addEventListener(
-    "click",
-    () => {
+    copyBtn.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(rawText);
+            copyBtn.textContent = "Copied!";
+            setTimeout(() => {
+                copyBtn.textContent = "Copy";
+            }, 1500);
+        } catch {
+            copyBtn.textContent = "Failed";
+        }
+    });
 
-        chatMessages.innerHTML = `
-            <div
-                id="empty-chat"
-                class="empty-chat"
-            >
-                <p>
-                    Upload a PDF to start chatting with it.
-                </p>
-            </div>
-        `;
+    metaRow.appendChild(copyBtn);
+}
 
-        questionInput.value = "";
-    }
-);
+function addSources(wrapper, sources) {
+    if (!sources || sources.length === 0) return;
+
+    const existing = wrapper.querySelector(".sources-container");
+    if (existing) existing.remove();
+
+    const sourcesContainer = document.createElement("div");
+    sourcesContainer.classList.add("sources-container");
+
+    const sourcesTitle = document.createElement("div");
+    sourcesTitle.classList.add("sources-title");
+    sourcesTitle.textContent = "Sources (click to preview)";
+    sourcesContainer.appendChild(sourcesTitle);
+
+    const sourcesList = document.createElement("div");
+    sourcesList.classList.add("sources-list");
+
+    const snippetBox = document.createElement("div");
+    snippetBox.classList.add("source-snippet-box");
+    snippetBox.hidden = true;
+
+    const showMultiFile = selectedDocumentIds.size > 1;
+    const seen = new Set();
+
+    sources.forEach((source) => {
+        const key = `${source.filename || ""}_${source.page_number}_${source.chunk_number}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+
+        const sourceCard = document.createElement("button");
+        sourceCard.type = "button";
+        sourceCard.classList.add("source-card");
+        const prefix = showMultiFile && source.filename ? `${source.filename} · ` : "";
+        sourceCard.textContent = `${prefix}Page ${source.page_number}`;
+
+        sourceCard.addEventListener("click", () => {
+            const isActive = sourceCard.classList.contains("active");
+            sourcesList.querySelectorAll(".source-card").forEach((c) => c.classList.remove("active"));
+
+            if (isActive || !source.snippet) {
+                snippetBox.hidden = true;
+                return;
+            }
+
+            sourceCard.classList.add("active");
+            snippetBox.textContent = source.snippet;
+            snippetBox.hidden = false;
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        });
+
+        sourcesList.appendChild(sourceCard);
+    });
+
+    sourcesContainer.appendChild(sourcesList);
+    sourcesContainer.appendChild(snippetBox);
+    wrapper.appendChild(sourcesContainer);
+}
 
 function setMessageError(messageElement, text) {
-
     messageElement.textContent = text;
-
-    messageElement.classList.remove("ai-message");
+    messageElement.classList.remove("ai-message", "loading-message");
     messageElement.classList.add("error-message");
 }
 
+async function submitQuestion(question) {
+    if (selectedDocumentIds.size === 0) {
+        addMessage("Please upload or select a PDF first.", "ai-message");
+        return;
+    }
+
+    if (!question) return;
+
+    addMessage(question, "user-message");
+    questionInput.value = "";
+
+    const loadingMessage = addMessage("Thinking", "ai-message loading-message");
+    const wrapper = loadingMessage.parentElement;
+    let accumulatedAnswer = "";
+    let pendingSources = null;
+
+    const askLabel = askButton.querySelector("span");
+
+    try {
+        askButton.disabled = true;
+        if (askLabel) askLabel.textContent = "Thinking...";
+
+        const response = await fetch("/ask/stream", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                question,
+                document_ids: [...selectedDocumentIds],
+                history: chatHistory,
+            }),
+        });
+
+        if (!response.ok) {
+            let errText = `Request failed (${response.status}).`;
+            try {
+                const errJson = await response.json();
+                if (errJson.error) errText = errJson.error;
+            } catch {
+                // Non-JSON fallback
+            }
+            setMessageError(loadingMessage, errText);
+            return;
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            const events = buffer.split("\n\n");
+            buffer = events.pop() || "";
+
+            for (const rawEvent of events) {
+                const line = rawEvent.trim();
+                if (!line.startsWith("data:")) continue;
+
+                const payload = JSON.parse(line.slice(5).trim());
+                if (payload.type === "sources") {
+                    pendingSources = payload.sources;
+                } else if (payload.type === "token") {
+                    if (!accumulatedAnswer) {
+                        loadingMessage.classList.remove("loading-message");
+                    }
+                    accumulatedAnswer += payload.text;
+                    loadingMessage.innerHTML = renderMarkdownSafe(accumulatedAnswer);
+                    chatMessages.scrollTop = chatMessages.scrollHeight;
+                } else if (payload.type === "error") {
+                    setMessageError(loadingMessage, payload.error || "Generation failed.");
+                    return;
+                }
+            }
+        }
+
+        if (accumulatedAnswer) {
+            attachCopyButton(wrapper, accumulatedAnswer);
+            chatHistory.push({ role: "user", content: question });
+            chatHistory.push({ role: "assistant", content: accumulatedAnswer });
+        }
+
+        if (pendingSources && pendingSources.length > 0) {
+            addSources(wrapper, pendingSources);
+        }
+
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+    } catch (error) {
+        setMessageError(loadingMessage, "Something went wrong while asking the question.");
+        console.error(error);
+    } finally {
+        askButton.disabled = selectedDocumentIds.size === 0;
+        if (askLabel) askLabel.textContent = "Ask";
+    }
+}
+
+questionForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await submitQuestion(questionInput.value.trim());
+});
+
+chatMessages.addEventListener("click", (event) => {
+    const chip = event.target.closest(".prompt-chip");
+    if (!chip) return;
+    const prompt = chip.getAttribute("data-prompt");
+    if (prompt) {
+        submitQuestion(prompt);
+    }
+});
+
+clearChatButton.addEventListener("click", () => {
+    questionInput.value = "";
+    chatHistory = [];
+    renderEmptyChat();
+});
+
+// Initialize library on page load
+loadDocuments();

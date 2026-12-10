@@ -1,10 +1,12 @@
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from config import CHUNK_OVERLAP, CHUNK_SIZE
+
 
 def chunk_text(pages):
     text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=2500,
-        chunk_overlap=300,
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
         length_function=len,
     )
     chunks = []
