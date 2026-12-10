@@ -53,6 +53,42 @@ const quizModal = document.getElementById("quiz-modal");
 const quizBody = document.getElementById("quiz-body");
 const closeQuizModal = document.getElementById("close-quiz-modal");
 const themeToggle = document.getElementById("theme-toggle");
+const sidebar = document.getElementById("sidebar");
+const sidebarToggle = document.getElementById("sidebar-toggle");
+const closeSidebarBtn = document.getElementById("close-sidebar-btn");
+const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+
+// -------------------------
+// Sidebar Toggle (Desktop & Mobile)
+// -------------------------
+
+function setSidebarCollapsed(collapsed) {
+    if (!sidebar) return;
+    sidebar.classList.toggle("collapsed", collapsed);
+    localStorage.setItem("talktopdf-sidebar-collapsed", collapsed ? "1" : "0");
+    if (sidebarBackdrop) {
+        const isMobile = window.innerWidth <= 860;
+        sidebarBackdrop.hidden = collapsed || !isMobile;
+    }
+}
+
+if (localStorage.getItem("talktopdf-sidebar-collapsed") === "1") {
+    setSidebarCollapsed(true);
+}
+
+sidebarToggle?.addEventListener("click", () => {
+    setSidebarCollapsed(!sidebar.classList.contains("collapsed"));
+});
+
+closeSidebarBtn?.addEventListener("click", () => setSidebarCollapsed(true));
+sidebarBackdrop?.addEventListener("click", () => setSidebarCollapsed(true));
+
+document.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setSidebarCollapsed(!sidebar.classList.contains("collapsed"));
+    }
+});
 
 // -------------------------
 // Theme Management

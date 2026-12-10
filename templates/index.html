@@ -13,36 +13,59 @@
 <div class="ambient-bg" aria-hidden="true">
     <div class="orb orb-1"></div>
     <div class="orb orb-2"></div>
-    <div class="orb orb-3"></div>
 </div>
 
-<div class="app">
-    <header class="header">
-        <div class="brand">
-            <div class="brand-badge" aria-hidden="true">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                    <polyline points="14 2 14 8 20 8"/>
-                    <line x1="16" y1="13" x2="8" y2="13"/>
-                    <line x1="16" y1="17" x2="8" y2="17"/>
-                    <polyline points="10 9 9 9 8 9"/>
+<div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="topbar">
+        <div class="topbar-left">
+            <button
+                type="button"
+                id="sidebar-toggle"
+                class="icon-btn"
+                aria-label="Toggle sidebar"
+                title="Toggle sidebar (Ctrl+B)"
+            >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                    <line x1="9" y1="3" x2="9" y2="21"/>
                 </svg>
+            </button>
+
+            <div class="brand">
+                <div class="brand-badge" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                        <polyline points="14 2 14 8 20 8"/>
+                        <line x1="16" y1="13" x2="8" y2="13"/>
+                        <line x1="16" y1="17" x2="8" y2="17"/>
+                    </svg>
+                </div>
+                <span class="brand-name">TalktoPdfGPT</span>
             </div>
-            <div>
-                <h1>TalktoPdfGPT</h1>
-                <p>Hybrid RAG · Inline Citations · Cross-Doc Compare · Page Previews</p>
-            </div>
+
+            <span class="topbar-divider" aria-hidden="true"></span>
+            <p class="chat-subtitle" id="chat-subtitle">Upload or select a PDF to begin</p>
         </div>
 
-        <div class="header-actions">
+        <div class="topbar-right">
             <div class="header-pill">
                 <span class="pill-dot" aria-hidden="true"></span>
-                <span>Hybrid BM25 + Vector · Gemini</span>
+                <span>Hybrid RAG</span>
             </div>
+
+            <button id="export-chat" type="button" class="ghost-btn" disabled>
+                Export .md
+            </button>
+
+            <button id="clear-chat" type="button" class="ghost-btn">
+                Clear
+            </button>
+
             <button
                 type="button"
                 id="theme-toggle"
-                class="theme-toggle"
+                class="icon-btn"
                 aria-label="Toggle dark mode"
                 title="Toggle light/dark theme"
             >
@@ -64,94 +87,85 @@
         </div>
     </header>
 
-    <main class="workspace">
-        <!-- Sidebar: Upload & Document Library -->
-        <aside class="sidebar">
-            <section class="card upload-card">
-                <div class="card-title-row">
-                    <h2>Upload Document</h2>
-                    <span class="accent-tag accent-indigo">PDF</span>
-                </div>
-
-                <form id="upload-form" class="upload-form" novalidate>
-                    <label for="pdf-file" id="dropzone" class="dropzone">
-                        <input
-                            type="file"
-                            id="pdf-file"
-                            name="file"
-                            accept=".pdf,application/pdf"
-                            hidden
-                        >
-                        <div class="dropzone-icon" aria-hidden="true">
-                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                                <polyline points="17 8 12 3 7 8"/>
-                                <line x1="12" y1="3" x2="12" y2="15"/>
-                            </svg>
-                        </div>
-                        <p class="dropzone-title">Drop a PDF here or <span>browse</span></p>
-                        <p class="dropzone-hint">Supports text &amp; scanned PDFs · Max 10 MB</p>
-                    </label>
-
-                    <div id="selected-file-info" class="selected-file-info" hidden>
-                        <span id="selected-file-name" class="selected-file-name"></span>
-                        <span id="selected-file-size" class="selected-file-size"></span>
+    <!-- Main Body: Collapsible Sidebar + Full-Height Chat -->
+    <div class="main-body">
+        <aside id="sidebar" class="sidebar">
+            <div class="sidebar-inner">
+                <div class="sidebar-section">
+                    <div class="section-header">
+                        <span class="section-title">Upload PDF</span>
+                        <button type="button" id="close-sidebar-btn" class="icon-close-btn" aria-label="Close sidebar" title="Close sidebar">×</button>
                     </div>
 
-                    <button type="submit" id="upload-button" class="primary-button full-width" disabled>
-                        Upload &amp; Process PDF
-                    </button>
-                </form>
+                    <form id="upload-form" class="upload-form" novalidate>
+                        <label for="pdf-file" id="dropzone" class="dropzone">
+                            <input
+                                type="file"
+                                id="pdf-file"
+                                name="file"
+                                accept=".pdf,application/pdf"
+                                hidden
+                            >
+                            <div class="dropzone-icon" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                    <polyline points="17 8 12 3 7 8"/>
+                                    <line x1="12" y1="3" x2="12" y2="15"/>
+                                </svg>
+                            </div>
+                            <div class="dropzone-text">
+                                <p class="dropzone-title">Drop PDF or <span>browse</span></p>
+                                <p class="dropzone-hint">Text &amp; OCR · Max 10 MB</p>
+                            </div>
+                        </label>
 
-                <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
-            </section>
+                        <div id="selected-file-info" class="selected-file-info" hidden>
+                            <span id="selected-file-name" class="selected-file-name"></span>
+                            <span id="selected-file-size" class="selected-file-size"></span>
+                        </div>
 
-            <section class="card library-card">
-                <div class="library-header">
-                    <h2>Document Library</h2>
-                    <span id="selected-count-badge" class="count-badge">0 selected</span>
+                        <button type="submit" id="upload-button" class="primary-button full-width" disabled>
+                            Upload &amp; Process PDF
+                        </button>
+                    </form>
+
+                    <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
                 </div>
 
-                <div id="document-list" class="document-list">
-                    <p class="library-empty">No PDFs uploaded yet.</p>
-                </div>
+                <div class="sidebar-section library-section">
+                    <div class="section-header">
+                        <span class="section-title">Library</span>
+                        <span id="selected-count-badge" class="count-badge">0 selected</span>
+                    </div>
 
-                <div id="library-actions" class="library-actions" hidden>
-                    <button type="button" id="insights-button" class="secondary-button action-pill">
-                        Executive Brief
-                    </button>
-                    <button type="button" id="quiz-button" class="secondary-button action-pill">
-                        Quiz Me
-                    </button>
-                </div>
-            </section>
-        </aside>
+                    <div id="document-list" class="document-list">
+                        <p class="library-empty">No PDFs uploaded yet.</p>
+                    </div>
 
-        <!-- Main: Chat Interface -->
-        <section class="card chat-card">
-            <div class="chat-header">
-                <div class="chat-header-info">
-                    <h2>Conversation</h2>
-                    <p class="chat-subtitle" id="chat-subtitle">Upload or select a PDF to begin</p>
-                </div>
-
-                <div class="chat-controls">
-                    <button id="export-chat" type="button" class="secondary-button" disabled>
-                        Export .md
-                    </button>
-
-                    <button id="clear-chat" type="button" class="secondary-button">
-                        Clear Chat
-                    </button>
+                    <div id="library-actions" class="library-actions" hidden>
+                        <button type="button" id="insights-button" class="secondary-button action-pill">
+                            Executive Brief
+                        </button>
+                        <button type="button" id="quiz-button" class="secondary-button action-pill">
+                            Quiz Me
+                        </button>
+                    </div>
                 </div>
             </div>
+        </aside>
 
+        <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+        <!-- Chat Stage -->
+        <main class="chat-stage">
             <div id="insights-banner" class="insights-banner" hidden>
-                <div class="insights-header">
-                    <strong>Executive Brief</strong>
-                    <button type="button" id="close-insights" class="icon-close-btn" aria-label="Close brief">×</button>
+                <div class="insights-inner">
+                    <div class="insights-header">
+                        <strong>Executive Brief</strong>
+                        <button type="button" id="close-insights" class="icon-close-btn" aria-label="Close brief">×</button>
+                    </div>
+                    <div id="insights-content" class="insights-content"></div>
                 </div>
-                <div id="insights-content" class="insights-content"></div>
             </div>
 
             <div id="chat-messages" class="chat-messages">
@@ -161,9 +175,9 @@
                             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                         </svg>
                     </div>
-                    <p class="empty-chat-title">Start a grounded conversation</p>
+                    <p class="empty-chat-title">Ask anything about your PDFs</p>
                     <p class="empty-chat-desc">
-                        Upload or select one or more PDFs on the left to ask questions with inline citations and visual page previews.
+                        Upload or select documents in the sidebar to get grounded answers with inline citations and visual page previews.
                     </p>
                     <div id="starter-prompts" class="starter-prompts" hidden>
                         <button type="button" class="prompt-chip" data-prompt="Summarize the selected document(s).">
@@ -179,63 +193,65 @@
                 </div>
             </div>
 
-            <div class="question-area">
-                <div class="composer-toolbar">
-                    <div class="composer-toolbar-left">
-                        <label for="persona-select" class="toolbar-label">Mode</label>
-                        <div class="select-wrap">
-                            <select id="persona-select" class="persona-select" aria-label="Assistant persona">
-                                <option value="general">General Assistant</option>
-                                <option value="research">Research Analyst</option>
-                                <option value="legal">Legal Reviewer</option>
-                                <option value="tutor">Study Tutor</option>
-                                <option value="json">Structured JSON</option>
-                            </select>
+            <div class="composer-dock">
+                <div class="composer-card">
+                    <div class="composer-toolbar">
+                        <div class="composer-toolbar-left">
+                            <label for="persona-select" class="toolbar-label">Mode</label>
+                            <div class="select-wrap">
+                                <select id="persona-select" class="persona-select" aria-label="Assistant persona">
+                                    <option value="general">General Assistant</option>
+                                    <option value="research">Research Analyst</option>
+                                    <option value="legal">Legal Reviewer</option>
+                                    <option value="tutor">Study Tutor</option>
+                                    <option value="json">Structured JSON</option>
+                                </select>
+                            </div>
+
+                            <label id="compare-toggle-wrap" class="compare-toggle" hidden>
+                                <input type="checkbox" id="compare-mode-checkbox">
+                                <span>Compare PDFs</span>
+                            </label>
                         </div>
-
-                        <label id="compare-toggle-wrap" class="compare-toggle" hidden>
-                            <input type="checkbox" id="compare-mode-checkbox">
-                            <span>Compare PDFs</span>
-                        </label>
+                        <span class="composer-hint">Press <kbd>Enter</kbd> to send</span>
                     </div>
-                    <span class="composer-hint">Press <kbd>Enter</kbd> to send</span>
-                </div>
 
-                <form id="question-form" class="question-form">
-                    <button
-                        type="button"
-                        id="voice-input-button"
-                        class="secondary-button voice-button"
-                        title="Ask by voice"
-                        aria-label="Ask by voice"
-                        disabled
-                    >
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-                            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-                            <line x1="12" y1="19" x2="12" y2="23"/>
-                            <line x1="8" y1="23" x2="16" y2="23"/>
-                        </svg>
-                    </button>
-                    <input
-                        type="text"
-                        id="question"
-                        placeholder="Select a PDF first to ask a question..."
-                        autocomplete="off"
-                        disabled
-                        required
-                    >
-                    <button type="submit" id="ask-button" class="primary-button send-button" disabled>
-                        <span>Ask</span>
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <line x1="22" y1="2" x2="11" y2="13"/>
-                            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-                        </svg>
-                    </button>
-                </form>
+                    <form id="question-form" class="question-form">
+                        <button
+                            type="button"
+                            id="voice-input-button"
+                            class="icon-btn voice-button"
+                            title="Ask by voice"
+                            aria-label="Ask by voice"
+                            disabled
+                        >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                                <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                                <line x1="12" y1="19" x2="12" y2="23"/>
+                                <line x1="8" y1="23" x2="16" y2="23"/>
+                            </svg>
+                        </button>
+                        <input
+                            type="text"
+                            id="question"
+                            placeholder="Select a PDF first to ask a question..."
+                            autocomplete="off"
+                            disabled
+                            required
+                        >
+                        <button type="submit" id="ask-button" class="primary-button send-button" disabled>
+                            <span>Ask</span>
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <line x1="22" y1="2" x2="11" y2="13"/>
+                                <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                            </svg>
+                        </button>
+                    </form>
+                </div>
             </div>
-        </section>
-    </main>
+        </main>
+    </div>
 </div>
 
 <!-- Page Preview Modal -->
