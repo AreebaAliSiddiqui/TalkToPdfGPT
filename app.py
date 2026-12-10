@@ -16,6 +16,7 @@ from config import (
 )
 from db.database import (
     check_db_health,
+    db_delete_conversation,
     db_delete_document,
     db_list_documents,
     ensure_conversation,
@@ -257,6 +258,21 @@ def get_conversation_detail(conversation_id):
     except Exception:
         logger.exception("Failed to load conversation %s", conversation_id)
         return jsonify({"error": "Unable to load conversation."}), 500
+
+
+@app.route("/conversations/<conversation_id>", methods=["DELETE"])
+def remove_conversation(conversation_id):
+    if not is_db_configured():
+        return jsonify({"error": "Database not configured"}), 404
+    try:
+        deleted = db_delete_conversation(conversation_id)
+    except Exception:
+        logger.exception("Failed to delete conversation %s", conversation_id)
+        return jsonify({"error": "Unable to delete conversation."}), 500
+
+    if not deleted:
+        return jsonify({"error": "Conversation not found"}), 404
+    return jsonify({"message": "Conversation deleted"})
 
 
 @app.route("/documents/<document_id>/page/<int:page_number>", methods=["GET"])

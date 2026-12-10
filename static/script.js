@@ -7,6 +7,8 @@ let documents = [];
 let selectedDocumentIds = new Set();
 let chatHistory = [];
 let conversationLog = [];
+let activeConversationId = null;
+let conversations = [];
 
 // -------------------------
 // Elements
@@ -57,6 +59,8 @@ const sidebar = document.getElementById("sidebar");
 const sidebarToggle = document.getElementById("sidebar-toggle");
 const closeSidebarBtn = document.getElementById("close-sidebar-btn");
 const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+const conversationList = document.getElementById("conversation-list");
+const newChatBtn = document.getElementById("new-chat-btn");
 
 // -------------------------
 // Sidebar Toggle (Desktop & Mobile)
@@ -359,6 +363,131 @@ function renderEmptyChat() {
         </div>
     `;
 }
+
+// -------------------------
+// Persistent Conversations
+// -------------------------
+
+function renderConversationList() {
+    if (!conversationList) return;
+    if (!conversations.length) {
+        conversationList.innerHTML = '<p class="library-empty">No saved chats yet.</p>';
+        return;
+    }
+
+    conversationList.innerHTML = "";
+    conversations.forEach((conv) => {
+        const item = document.createElement("div");
+        item.classList.add("conv-item");
+        if (conv.id === activeConversationId) item.classList.add("active");
+
+        const titleEl = document.createElement("div");
+        titleEl.classList.add("conv-title");
+        titleEl.textContent = conv.title || "Untitled chat";
+        titleEl.title = conv.title || "Untitled chat";
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.classList.add("conv-delete-btn");
+        delBtn.textContent = "×";
+        delBtn.title = "Delete conversation";
+        delBtn.addEventListener("click", async (event) => {
+            event.stopPropagation();
+            await deleteConversationById(conv.id);
+        });
+
+        item.addEventListener("click", () => loadConversationById(conv.id));
+        item.appendChild(titleEl);
+        item.appendChild(delBtn);
+        conversationList.appendChild(item);
+    });
+}
+
+async function loadConversations() {
+    try {
+        const resp = await fetch("/conversations");
+        if (!resp.ok) return;
+        const data = await resp.json();
+        conversations = data.conversations || [];
+        renderConversationList();
+    } catch (err) {
+        console.error("Failed to load conversations:", err);
+    }
+}
+
+async function loadConversationById(convId) {
+    try {
+        const resp = await fetch(`/conversations/${encodeURIComponent(convId)}`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const msgs = data.messages || [];
+
+        activeConversationId = convId;
+        chatHistory = [];
+        conversationLog = [];
+        chatMessages.innerHTML = "";
+
+        if (!msgs.length) {
+            renderEmptyChat();
+        } else {
+            let pendingQ = "";
+            msgs.forEach((m) => {
+                if (m.role === "user") {
+                    addMessage(m.content, "user-message");
+                    chatHistory.push({ role: "user", content: m.content });
+                    pendingQ = m.content;
+                } else {
+                    const aiMsg = addMessage("", "ai-message");
+                    aiMsg.innerHTML = renderMarkdownSafe(m.content || "");
+                    const wrapper = aiMsg.closest(".message-wrapper");
+                    attachAnswerControls(wrapper, m.content || "", m.groundedness || null);
+                    if (m.sources && m.sources.length) {
+                        addSources(wrapper, m.sources);
+                    }
+                    chatHistory.push({ role: "assistant", content: m.content });
+                    conversationLog.push({
+                        question: pendingQ,
+                        answer: m.content,
+                        sources: m.sources || [],
+                    });
+                }
+            });
+            exportChatButton.disabled = conversationLog.length === 0;
+        }
+
+        renderConversationList();
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+    } catch (err) {
+        console.error("Failed to load conversation:", err);
+    }
+}
+
+async function deleteConversationById(convId) {
+    try {
+        const resp = await fetch(`/conversations/${encodeURIComponent(convId)}`, {
+            method: "DELETE",
+        });
+        if (!resp.ok) return;
+        if (activeConversationId === convId) {
+            startNewChat();
+        }
+        await loadConversations();
+    } catch (err) {
+        console.error("Failed to delete conversation:", err);
+    }
+}
+
+function startNewChat() {
+    questionInput.value = "";
+    activeConversationId = null;
+    chatHistory = [];
+    conversationLog = [];
+    exportChatButton.disabled = true;
+    renderEmptyChat();
+    renderConversationList();
+}
+
+newChatBtn?.addEventListener("click", startNewChat);
 
 // -------------------------
 // Document Library
@@ -816,6 +945,7 @@ async function submitQuestion(question) {
                 question,
                 document_ids: [...selectedDocumentIds],
                 history: chatHistory,
+                conversation_id: activeConversationId,
                 persona: personaSelect.value,
                 compare_mode: compareModeCheckbox.checked,
             }),
@@ -861,6 +991,9 @@ async function submitQuestion(question) {
                     chatMessages.scrollTop = chatMessages.scrollHeight;
                 } else if (payload.type === "done") {
                     groundedness = payload.groundedness || null;
+                    if (payload.conversation_id) {
+                        activeConversationId = payload.conversation_id;
+                    }
                 } else if (payload.type === "error") {
                     setMessageError(loadingMessage, payload.error || "Generation failed.");
                     return;
@@ -878,6 +1011,7 @@ async function submitQuestion(question) {
                 sources: pendingSources || [],
             });
             exportChatButton.disabled = false;
+            loadConversations();
         }
 
         if (pendingSources && pendingSources.length > 0) {
@@ -1122,13 +1256,8 @@ questionForm.addEventListener("submit", async (event) => {
     await submitQuestion(questionInput.value.trim());
 });
 
-clearChatButton.addEventListener("click", () => {
-    questionInput.value = "";
-    chatHistory = [];
-    conversationLog = [];
-    exportChatButton.disabled = true;
-    renderEmptyChat();
-});
+clearChatButton.addEventListener("click", startNewChat);
 
-// Initialize library on page load
+// Initialize library & saved conversations on page load
 loadDocuments();
+loadConversations();

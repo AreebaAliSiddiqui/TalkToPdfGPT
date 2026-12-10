@@ -59,6 +59,8 @@ def test_conversations_endpoints():
         "app.list_conversations", return_value=[{"id": "c1", "title": "Hello"}]
     ), patch(
         "app.get_conversation_messages", return_value=[{"role": "user", "content": "Hi"}]
-    ):
+    ), patch("app.db_delete_conversation", side_effect=[True, False]):
         assert client.get("/conversations").get_json()["conversations"][0]["id"] == "c1"
         assert client.get("/conversations/c1").get_json()["messages"][0]["content"] == "Hi"
+        assert client.delete("/conversations/c1").status_code == 200
+        assert client.delete("/conversations/missing").status_code == 404

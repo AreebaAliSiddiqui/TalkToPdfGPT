@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='6') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='7') }}">
 </head>
 <body>
 <div class="ambient-bg" aria-hidden="true">
@@ -151,6 +151,19 @@
                         </button>
                     </div>
                 </div>
+
+                <div class="sidebar-section history-section">
+                    <div class="section-header">
+                        <span class="section-title">Recent Chats</span>
+                        <button type="button" id="new-chat-btn" class="ghost-btn new-chat-btn" title="Start a new conversation">
+                            + New
+                        </button>
+                    </div>
+
+                    <div id="conversation-list" class="conversation-list">
+                        <p class="library-empty">No saved chats yet.</p>
+                    </div>
+                </div>
             </div>
         </aside>
 
@@ -278,6 +291,6 @@
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='script.js', v='6') }}"></script>
+<script src="{{ url_for('static', filename='script.js', v='7') }}"></script>
 </body>
 </html>

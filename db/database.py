@@ -221,6 +221,16 @@ def get_conversation_messages(conversation_id: str) -> list[dict]:
             return [dict(row) for row in cur.fetchall()]
 
 
+def db_delete_conversation(conversation_id: str) -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM conversations WHERE id = %s", (conversation_id,))
+            return cur.rowcount > 0
+
+
 def get_cached_insights(document_id: str) -> dict | None:
     if not is_db_configured():
         return None
