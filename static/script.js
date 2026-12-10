@@ -1571,17 +1571,24 @@ function renderViewerContent() {
     viewerNextBtn.disabled = viewerSourceIndex >= viewerSources.length - 1 && (!totalPages || viewerPage >= totalPages);
 
     if (viewerDocId) {
+        const nextUrl = `/documents/${encodeURIComponent(viewerDocId)}/page/${viewerPage}`;
+        viewerPageImg.hidden = false;
+        if (viewerPageImg.getAttribute("src") === nextUrl && viewerPageImg.complete && viewerPageImg.naturalWidth > 0) {
+            viewerImgSkeleton.hidden = true;
+            return;
+        }
         viewerImgSkeleton.hidden = false;
-        viewerPageImg.hidden = true;
+        viewerPageImg.style.opacity = "0";
         viewerPageImg.onload = () => {
             viewerImgSkeleton.hidden = true;
-            viewerPageImg.hidden = false;
+            viewerPageImg.style.opacity = "1";
         };
         viewerPageImg.onerror = () => {
             viewerImgSkeleton.hidden = true;
             viewerPageImg.hidden = true;
+            showToast("Unable to load PDF page preview.", { type: "error" });
         };
-        viewerPageImg.src = `/documents/${encodeURIComponent(viewerDocId)}/page/${viewerPage}`;
+        viewerPageImg.src = nextUrl;
     }
 }
 
