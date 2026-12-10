@@ -1716,18 +1716,21 @@ function attachAnswerControls(wrapper, rawText, groundedness, originalQuestion =
     const iconsGroup = document.createElement("div");
     iconsGroup.classList.add("action-icons-group");
 
-    // Copy
+    // Copy (icon button like ChatGPT)
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.classList.add("msg-action-btn");
-    copyBtn.title = "Copy answer";
+    copyBtn.title = "Copy";
     copyBtn.setAttribute("aria-label", "Copy answer");
-    copyBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy</span>`;
+    const copySvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    const checkSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>`;
+    copyBtn.innerHTML = copySvg;
     copyBtn.addEventListener("click", async () => {
         try {
             await navigator.clipboard.writeText(rawText);
-            copyBtn.querySelector("span").textContent = "Copied";
-            setTimeout(() => { copyBtn.querySelector("span").textContent = "Copy"; }, 1500);
+            copyBtn.innerHTML = checkSvg;
+            copyBtn.title = "Copied";
+            setTimeout(() => { copyBtn.innerHTML = copySvg; copyBtn.title = "Copy"; }, 1500);
         } catch {
             showToast("Copy failed", { type: "error" });
         }
@@ -1739,19 +1742,23 @@ function attachAnswerControls(wrapper, rawText, groundedness, originalQuestion =
         const listenBtn = document.createElement("button");
         listenBtn.type = "button";
         listenBtn.classList.add("msg-action-btn");
-        listenBtn.title = "Read answer aloud";
+        listenBtn.title = "Read aloud";
         listenBtn.setAttribute("aria-label", "Read answer aloud");
-        listenBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg><span>Listen</span>`;
+        const volSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>`;
+        const stopSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+        listenBtn.innerHTML = volSvg;
         listenBtn.addEventListener("click", () => {
             if (window.speechSynthesis.speaking) {
                 window.speechSynthesis.cancel();
-                listenBtn.querySelector("span").textContent = "Listen";
+                listenBtn.innerHTML = volSvg;
+                listenBtn.title = "Read aloud";
                 return;
             }
             const clean = rawText.replace(/\[[^\]]+\]/g, "").replace(/[*`#|]/g, "");
             const utter = new SpeechSynthesisUtterance(clean);
-            utter.onend = () => { listenBtn.querySelector("span").textContent = "Listen"; };
-            listenBtn.querySelector("span").textContent = "Stop";
+            utter.onend = () => { listenBtn.innerHTML = volSvg; listenBtn.title = "Read aloud"; };
+            listenBtn.innerHTML = stopSvg;
+            listenBtn.title = "Stop reading";
             window.speechSynthesis.speak(utter);
         });
         iconsGroup.appendChild(listenBtn);
@@ -1762,9 +1769,9 @@ function attachAnswerControls(wrapper, rawText, groundedness, originalQuestion =
         const regenBtn = document.createElement("button");
         regenBtn.type = "button";
         regenBtn.classList.add("msg-action-btn");
-        regenBtn.title = "Regenerate answer";
+        regenBtn.title = "Regenerate";
         regenBtn.setAttribute("aria-label", "Regenerate answer");
-        regenBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span>Regenerate</span>`;
+        regenBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
         regenBtn.addEventListener("click", () => {
             if (!currentStreamController) submitQuestion(originalQuestion);
         });
