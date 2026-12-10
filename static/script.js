@@ -198,17 +198,42 @@ function renderMarkdownSafe(rawText) {
     const escaped = escapeHtml(rawText);
     const lines = escaped.split(/\r?\n/);
     const htmlParts = [];
-    let inList = false;
+    let listType = null;
     let i = 0;
+
+    const closeList = () => {
+        if (listType) {
+            htmlParts.push(`</${listType}>`);
+            listType = null;
+        }
+    };
 
     const formatInline = (line) =>
         line
             .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+            .replace(/\*(.+?)\*/g, "<em>$1</em>")
             .replace(/`([^`]+)`/g, "<code>$1</code>")
             .replace(/\[(\d+)\]/g, '<button type="button" class="inline-cite" data-cite="$1">[$1]</button>');
 
     while (i < lines.length) {
         const line = lines[i];
+
+        // Fenced code blocks
+        if (line.trim().startsWith("```")) {
+            closeList();
+            const lang = line.trim().slice(3).trim() || "text";
+            i++;
+            const codeLines = [];
+            while (i < lines.length && !lines[i].trim().startsWith("```")) {
+                codeLines.push(lines[i]);
+                i++;
+            }
+            htmlParts.push(
+                `<div class="code-block"><div class="code-block-header"><span>${lang}</span></div><pre><code>${codeLines.join("\n")}</code></pre></div>`
+            );
+            i++;
+            continue;
+        }
 
         // Markdown table detection
         if (
@@ -216,10 +241,7 @@ function renderMarkdownSafe(rawText) {
             i + 1 < lines.length &&
             /^\s*\|?[\s:-]+\|/.test(lines[i + 1])
         ) {
-            if (inList) {
-                htmlParts.push("</ul>");
-                inList = false;
-            }
+            closeList();
             const tableLines = [];
             while (i < lines.length && lines[i].trim().startsWith("|")) {
                 tableLines.push(lines[i].trim());
@@ -252,29 +274,59 @@ function renderMarkdownSafe(rawText) {
             continue;
         }
 
+        // Headings
+        const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+        if (headingMatch) {
+            closeList();
+            const level = headingMatch[1].length;
+            htmlParts.push(`<h${level}>${formatInline(headingMatch[2])}</h${level}>`);
+            i++;
+            continue;
+        }
+
+        // Blockquote
+        const quoteMatch = line.match(/^&gt;\s*(.+)$/);
+        if (quoteMatch) {
+            closeList();
+            htmlParts.push(`<blockquote>${formatInline(quoteMatch[1])}</blockquote>`);
+            i++;
+            continue;
+        }
+
+        // Bullet list
         const bulletMatch = line.match(/^\s*[-*]\s+(.+)$/);
         if (bulletMatch) {
-            if (!inList) {
+            if (listType !== "ul") {
+                closeList();
                 htmlParts.push("<ul>");
-                inList = true;
+                listType = "ul";
             }
             htmlParts.push(`<li>${formatInline(bulletMatch[1])}</li>`);
-        } else {
-            if (inList) {
-                htmlParts.push("</ul>");
-                inList = false;
+            i++;
+            continue;
+        }
+
+        // Numbered list
+        const orderedMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+        if (orderedMatch) {
+            if (listType !== "ol") {
+                closeList();
+                htmlParts.push("<ol>");
+                listType = "ol";
             }
-            if (line.trim() !== "") {
-                htmlParts.push(`<p>${formatInline(line)}</p>`);
-            }
+            htmlParts.push(`<li>${formatInline(orderedMatch[1])}</li>`);
+            i++;
+            continue;
+        }
+
+        closeList();
+        if (line.trim() !== "") {
+            htmlParts.push(`<p>${formatInline(line)}</p>`);
         }
         i++;
     }
 
-    if (inList) {
-        htmlParts.push("</ul>");
-    }
-
+    closeList();
     return htmlParts.join("") || `<p>${escaped}</p>`;
 }
 
@@ -553,28 +605,38 @@ function addMessage(text, className) {
     const wrapper = document.createElement("div");
     wrapper.classList.add("message-wrapper");
 
-    const metaRow = document.createElement("div");
-    metaRow.classList.add("message-meta-row");
-
-    const label = document.createElement("div");
-    label.classList.add("message-label");
-
     const message = document.createElement("div");
     message.classList.add("message", ...className.split(" "));
 
     if (className === "user-message") {
         wrapper.classList.add("user");
-        label.textContent = "You";
         message.textContent = text;
+        wrapper.appendChild(message);
     } else {
         wrapper.classList.add("ai");
-        label.textContent = "TalktoPdfGPT";
-        message.textContent = text;
+        const aiRow = document.createElement("div");
+        aiRow.classList.add("ai-row");
+
+        const avatar = document.createElement("div");
+        avatar.classList.add("ai-avatar");
+        avatar.setAttribute("aria-hidden", "true");
+        avatar.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>`;
+
+        const contentCol = document.createElement("div");
+        contentCol.classList.add("ai-content-col");
+
+        if (className.includes("loading-message")) {
+            message.innerHTML = '<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span>';
+        } else {
+            message.textContent = text;
+        }
+
+        contentCol.appendChild(message);
+        aiRow.appendChild(avatar);
+        aiRow.appendChild(contentCol);
+        wrapper.appendChild(aiRow);
     }
 
-    metaRow.appendChild(label);
-    wrapper.appendChild(metaRow);
-    wrapper.appendChild(message);
     chatMessages.appendChild(wrapper);
     chatMessages.scrollTop = chatMessages.scrollHeight;
 
@@ -582,18 +644,15 @@ function addMessage(text, className) {
 }
 
 function attachAnswerControls(wrapper, rawText, groundedness) {
-    const metaRow = wrapper.querySelector(".message-meta-row");
-    if (!metaRow) return;
-
-    if (groundedness && groundedness.level && !metaRow.querySelector(".groundedness-badge")) {
-        const badge = document.createElement("span");
-        const lvl = groundedness.level.toLowerCase();
-        badge.classList.add("groundedness-badge", `grounded-${lvl}`);
-        badge.textContent = `${groundedness.level} Grounding (${groundedness.score}%)`;
-        metaRow.appendChild(badge);
+    const targetCol = wrapper.querySelector(".ai-content-col") || wrapper;
+    let actionsBar = targetCol.querySelector(".message-actions-bar");
+    if (!actionsBar) {
+        actionsBar = document.createElement("div");
+        actionsBar.classList.add("message-actions-bar");
+        targetCol.appendChild(actionsBar);
     }
 
-    if (!metaRow.querySelector(".copy-button")) {
+    if (!actionsBar.querySelector(".copy-button")) {
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
         copyBtn.classList.add("copy-button");
@@ -607,10 +666,10 @@ function attachAnswerControls(wrapper, rawText, groundedness) {
                 copyBtn.textContent = "Failed";
             }
         });
-        metaRow.appendChild(copyBtn);
+        actionsBar.appendChild(copyBtn);
     }
 
-    if ("speechSynthesis" in window && !metaRow.querySelector(".listen-button")) {
+    if ("speechSynthesis" in window && !actionsBar.querySelector(".listen-button")) {
         const listenBtn = document.createElement("button");
         listenBtn.type = "button";
         listenBtn.classList.add("copy-button", "listen-button");
@@ -627,7 +686,15 @@ function attachAnswerControls(wrapper, rawText, groundedness) {
             listenBtn.textContent = "Stop";
             window.speechSynthesis.speak(utter);
         });
-        metaRow.appendChild(listenBtn);
+        actionsBar.appendChild(listenBtn);
+    }
+
+    if (groundedness && groundedness.level && !actionsBar.querySelector(".groundedness-badge")) {
+        const badge = document.createElement("span");
+        const lvl = groundedness.level.toLowerCase();
+        badge.classList.add("groundedness-badge", `grounded-${lvl}`);
+        badge.textContent = `${groundedness.level} Grounding (${groundedness.score}%)`;
+        actionsBar.appendChild(badge);
     }
 }
 
@@ -710,7 +777,8 @@ function addSources(wrapper, sources) {
 
     sourcesContainer.appendChild(sourcesList);
     sourcesContainer.appendChild(snippetBox);
-    wrapper.appendChild(sourcesContainer);
+    const targetCol = wrapper.querySelector(".ai-content-col") || wrapper;
+    targetCol.appendChild(sourcesContainer);
 }
 
 function setMessageError(messageElement, text) {
@@ -731,7 +799,7 @@ async function submitQuestion(question) {
     questionInput.value = "";
 
     const loadingMessage = addMessage("Thinking", "ai-message loading-message");
-    const wrapper = loadingMessage.parentElement;
+    const wrapper = loadingMessage.closest(".message-wrapper");
     const askLabel = askButton.querySelector("span");
     let accumulatedAnswer = "";
     let pendingSources = null;
