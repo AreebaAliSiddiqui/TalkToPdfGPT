@@ -279,8 +279,14 @@ def remove_conversation(conversation_id):
 
 @app.route("/documents/<document_id>/page/<int:page_number>", methods=["GET"])
 def get_document_page_preview(document_id, page_number):
+    raw_dpi = request.args.get("dpi", "150")
     try:
-        png_bytes = render_pdf_page_png(document_id, page_number)
+        dpi = int(raw_dpi)
+    except ValueError:
+        dpi = 150
+
+    try:
+        png_bytes = render_pdf_page_png(document_id, page_number, dpi=dpi)
     except FileNotFoundError:
         return jsonify({"error": "PDF file preview not available for this document."}), 404
     except IndexError as e:
@@ -289,7 +295,11 @@ def get_document_page_preview(document_id, page_number):
         logger.exception("Failed to render page %s of %s", page_number, document_id)
         return jsonify({"error": "Unable to render PDF page."}), 500
 
-    return Response(png_bytes, mimetype="image/png")
+    return Response(
+        png_bytes,
+        mimetype="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.route("/documents/<document_id>/insights", methods=["POST"])

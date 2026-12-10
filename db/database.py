@@ -2,14 +2,19 @@ from contextlib import contextmanager
 import json
 import logging
 import os
+import threading
 import uuid
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import ThreadedConnectionPool
 
 logger = logging.getLogger(__name__)
 
 _SCHEMA_INITIALIZED = False
+_POOL: ThreadedConnectionPool | None = None
+_POOL_URL: str = ""
+_POOL_LOCK = threading.Lock()
 
 
 def get_database_url() -> str:
@@ -20,21 +25,45 @@ def is_db_configured() -> bool:
     return bool(get_database_url())
 
 
-@contextmanager
-def get_connection():
-    """Yield a PostgreSQL connection with automatic commit/rollback and close."""
+def _get_pool() -> ThreadedConnectionPool:
+    global _POOL, _POOL_URL
     url = get_database_url()
     if not url:
         raise RuntimeError("DATABASE_URL is not configured.")
-    conn = psycopg2.connect(url)
+    with _POOL_LOCK:
+        if _POOL is None or _POOL_URL != url:
+            if _POOL is not None:
+                _POOL.closeall()
+            _POOL = ThreadedConnectionPool(minconn=1, maxconn=10, dsn=url)
+            _POOL_URL = url
+    return _POOL
+
+
+@contextmanager
+def get_connection():
+    """Yield a pooled PostgreSQL connection with automatic commit/rollback."""
+    pool = _get_pool()
+    conn = pool.getconn()
     try:
+        # Handle stale/closed pooled connections gracefully
+        if conn.closed:
+            pool.putconn(conn, close=True)
+            conn = pool.getconn()
         yield conn
         conn.commit()
+    except psycopg2.OperationalError:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        pool.putconn(conn, close=True)
+        raise
     except Exception:
         conn.rollback()
+        pool.putconn(conn)
         raise
-    finally:
-        conn.close()
+    else:
+        pool.putconn(conn)
 
 
 def init_db() -> bool:

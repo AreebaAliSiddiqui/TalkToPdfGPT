@@ -1153,7 +1153,7 @@ function renderDocumentList() {
         thumb.classList.add("doc-thumb");
         thumb.loading = "lazy";
         thumb.alt = "";
-        thumb.src = `/documents/${encodeURIComponent(doc.document_id)}/page/1`;
+        thumb.src = `/documents/${encodeURIComponent(doc.document_id)}/page/1?dpi=60`;
         thumb.addEventListener("error", () => {
             const fallback = document.createElement("span");
             fallback.classList.add("doc-thumb-fallback");
