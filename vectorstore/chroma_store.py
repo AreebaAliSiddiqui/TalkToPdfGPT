@@ -4,6 +4,7 @@ from functools import lru_cache
 import chromadb
 
 from config import CHROMA_COLLECTION_NAME, CHROMA_DB_PATH
+from storage.pdf_store import delete_pdf
 
 
 @lru_cache(maxsize=1)
@@ -88,7 +89,31 @@ def delete_document(document_id):
         return False
 
     collection.delete(where={"document_id": document_id})
+    delete_pdf(document_id)
     return True
+
+
+def get_document_chunks(document_id, limit=12):
+    """Return ordered chunks for a document (used for Executive Brief & Quiz)."""
+    results = get_collection().get(
+        where={"document_id": document_id},
+        include=["documents", "metadatas"],
+    )
+    docs = results.get("documents") or []
+    metas = results.get("metadatas") or []
+
+    combined = []
+    for doc, meta in zip(docs, metas):
+        combined.append({
+            "text": doc,
+            "page_number": meta.get("page_number", 1),
+            "chunk_number": meta.get("chunk_number", 1),
+            "document_id": meta.get("document_id", document_id),
+            "filename": meta.get("filename"),
+        })
+
+    combined.sort(key=lambda c: (c["page_number"], c["chunk_number"]))
+    return combined[:limit]
 
 
 def add_chunks(chunks, vectors, metadata):

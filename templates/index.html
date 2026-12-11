@@ -2,159 +2,544 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TalktoPdfGPT</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#FAFAFA" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#09090B" media="(prefers-color-scheme: dark)">
+    <title>Talk to PDF</title>
+    <script>
+        (function () {
+            var pref = localStorage.getItem("talktopdf-theme") || "system";
+            var dark = pref === "dark" || (pref === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+            document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+            document.documentElement.setAttribute("data-theme-pref", pref);
+        })();
+    </script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='11') }}">
 </head>
 <body>
-<div class="ambient-bg" aria-hidden="true"></div>
+<a class="skip-link" href="#question">Skip to chat</a>
 
-<div class="app">
-    <header class="header">
-        <div class="brand">
-            <div class="brand-badge" aria-hidden="true">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                    <polyline points="14 2 14 8 20 8"/>
-                    <line x1="16" y1="13" x2="8" y2="13"/>
-                    <line x1="16" y1="17" x2="8" y2="17"/>
-                    <polyline points="10 9 9 9 8 9"/>
+<div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="topbar">
+        <div class="topbar-left">
+            <button
+                type="button"
+                id="sidebar-toggle"
+                class="icon-btn"
+                aria-label="Toggle workspace sidebar"
+                aria-expanded="true"
+                aria-controls="sidebar"
+                title="Toggle sidebar (Ctrl+B)"
+            >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2"/>
+                    <line x1="9" y1="3" x2="9" y2="21"/>
                 </svg>
+            </button>
+
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                        <polyline points="14 2 14 8 20 8"/>
+                        <line x1="16" y1="13" x2="8" y2="13"/>
+                        <line x1="16" y1="17" x2="8" y2="17"/>
+                    </svg>
+                </span>
+                <span class="brand-name">Talk to PDF</span>
             </div>
-            <div>
-                <h1>TalktoPdfGPT</h1>
-                <p>Upload PDFs, ask multi-turn questions, and inspect grounded page citations.</p>
+
+            <span class="topbar-divider" aria-hidden="true"></span>
+
+            <!-- Document Switcher Chip + Popover -->
+            <div class="popover-anchor">
+                <button
+                    type="button"
+                    id="doc-switcher-btn"
+                    class="doc-switcher-chip"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                    aria-controls="doc-switcher-popover"
+                >
+                    <span class="doc-switcher-dot" aria-hidden="true"></span>
+                    <span id="doc-switcher-label" class="doc-switcher-label">No document</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <polyline points="6 9 12 15 18 9"/>
+                    </svg>
+                </button>
+
+                <div id="doc-switcher-popover" class="popover-panel" role="dialog" aria-label="Switch active documents" hidden>
+                    <div class="popover-header">
+                        <strong>Active documents</strong>
+                        <button type="button" id="doc-switcher-select-all" class="text-link-btn">Select all</button>
+                    </div>
+                    <div id="doc-switcher-list" class="doc-switcher-list"></div>
+                </div>
             </div>
         </div>
 
-        <div class="header-pill">
-            <span class="pill-dot" aria-hidden="true"></span>
-            <span>Grounded RAG · Gemini</span>
+        <div class="topbar-right">
+            <!-- Hybrid RAG Info Popover -->
+            <div class="popover-anchor">
+                <button
+                    type="button"
+                    id="rag-info-btn"
+                    class="rag-pill"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                    aria-controls="rag-info-popover"
+                >
+                    <span class="rag-dot" aria-hidden="true"></span>
+                    <span>Hybrid RAG</span>
+                </button>
+                <div id="rag-info-popover" class="popover-panel popover-narrow" role="dialog" aria-label="About Hybrid RAG" hidden>
+                    <p class="popover-title">Hybrid Retrieval</p>
+                    <p class="popover-copy">Combines BM25 exact keyword matching with dense Gemini vector similarity using Reciprocal Rank Fusion (RRF).</p>
+                </div>
+            </div>
+
+            <!-- Export Menu -->
+            <div class="popover-anchor">
+                <button
+                    id="export-menu-btn"
+                    type="button"
+                    class="ghost-btn"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="export-menu"
+                    title="Export conversation"
+                    disabled
+                >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                        <polyline points="7 10 12 15 17 10"/>
+                        <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                    <span class="btn-label">Export</span>
+                </button>
+                <div id="export-menu" class="menu-panel" role="menu" hidden>
+                    <button type="button" id="export-chat" class="menu-item" role="menuitem">Download Markdown (.md)</button>
+                    <button type="button" id="export-copy-btn" class="menu-item" role="menuitem">Copy conversation</button>
+                    <button type="button" id="export-print-btn" class="menu-item" role="menuitem">Print / Save as PDF</button>
+                </div>
+            </div>
+
+            <!-- Header Overflow Menu (Clear, etc.) -->
+            <div class="popover-anchor">
+                <button
+                    id="header-more-btn"
+                    type="button"
+                    class="icon-btn"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="header-more-menu"
+                    aria-label="Conversation actions"
+                    title="More actions"
+                >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <circle cx="12" cy="5" r="1.5"/>
+                        <circle cx="12" cy="12" r="1.5"/>
+                        <circle cx="12" cy="19" r="1.5"/>
+                    </svg>
+                </button>
+                <div id="header-more-menu" class="menu-panel" role="menu" hidden>
+                    <button type="button" id="clear-chat" class="menu-item menu-item-danger" role="menuitem">Clear conversation</button>
+                </div>
+            </div>
+
+            <!-- 3-Way Theme Control (System / Light / Dark) -->
+            <div class="theme-segmented" role="group" aria-label="Color theme">
+                <button type="button" class="theme-seg-btn" data-theme-choice="system" title="System theme" aria-label="System theme">Auto</button>
+                <button type="button" class="theme-seg-btn" data-theme-choice="light" title="Light theme (Vellum)" aria-label="Light theme">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <circle cx="12" cy="12" r="5"/>
+                        <line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
+                        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+                        <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
+                        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+                    </svg>
+                </button>
+                <button type="button" class="theme-seg-btn" data-theme-choice="dark" title="Dark theme (Ink)" aria-label="Dark theme">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+                    </svg>
+                </button>
+            </div>
         </div>
     </header>
 
-    <main class="workspace">
-        <!-- Sidebar: Upload & Document Library -->
-        <aside class="sidebar">
-            <section class="card upload-card">
-                <div class="card-title-row">
-                    <h2>Upload Document</h2>
-                    <span class="accent-tag accent-indigo">PDF</span>
-                </div>
-
-                <form id="upload-form" class="upload-form" novalidate>
-                    <label for="pdf-file" id="dropzone" class="dropzone">
-                        <input
-                            type="file"
-                            id="pdf-file"
-                            name="file"
-                            accept=".pdf,application/pdf"
-                            hidden
-                        >
-                        <div class="dropzone-icon" aria-hidden="true">
-                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                                <polyline points="17 8 12 3 7 8"/>
-                                <line x1="12" y1="3" x2="12" y2="15"/>
-                            </svg>
-                        </div>
-                        <p class="dropzone-title">Drop a PDF here or <span>browse</span></p>
-                        <p class="dropzone-hint">Supports text &amp; scanned PDFs · Max 10 MB</p>
-                    </label>
-
-                    <div id="selected-file-info" class="selected-file-info" hidden>
-                        <span id="selected-file-name" class="selected-file-name"></span>
-                        <span id="selected-file-size" class="selected-file-size"></span>
-                    </div>
-
-                    <button type="submit" id="upload-button" class="primary-button full-width" disabled>
-                        Upload &amp; Process PDF
-                    </button>
-                </form>
-
-                <p id="upload-status" class="upload-status" role="status" aria-live="polite"></p>
-            </section>
-
-            <section class="card library-card">
-                <div class="library-header">
-                    <h2>Document Library</h2>
-                    <span id="selected-count-badge" class="count-badge">0 selected</span>
-                </div>
-
-                <div id="document-list" class="document-list">
-                    <p class="library-empty">No PDFs uploaded yet.</p>
-                </div>
-            </section>
-        </aside>
-
-        <!-- Main: Chat Interface -->
-        <section class="card chat-card">
-            <div class="chat-header">
-                <div class="chat-header-info">
-                    <h2>Conversation</h2>
-                    <p class="chat-subtitle" id="chat-subtitle">Upload or select a PDF to begin</p>
-                </div>
-
-                <button
-                    id="clear-chat"
-                    type="button"
-                    class="secondary-button"
-                >
-                    Clear Chat
+    <!-- Main Workspace -->
+    <div class="main-body">
+        <nav id="sidebar" class="sidebar" aria-label="Documents and chats">
+            <!-- Collapsed 56px Desktop Icon Rail -->
+            <div class="sidebar-rail" aria-label="Quick navigation">
+                <button type="button" id="rail-add-btn" class="icon-btn" title="Add PDF" aria-label="Add PDF">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M12 5v14M5 12h14"/>
+                    </svg>
+                </button>
+                <button type="button" id="rail-library-btn" class="icon-btn" title="Library" aria-label="Open Library">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+                        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+                    </svg>
+                </button>
+                <button type="button" id="rail-chats-btn" class="icon-btn" title="Chats" aria-label="Open Chats">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                    </svg>
+                </button>
+                <button type="button" id="rail-new-chat-btn" class="icon-btn" title="New chat (Ctrl+K)" aria-label="New chat">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <path d="M12 20h9"/>
+                        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                    </svg>
                 </button>
             </div>
 
-            <div id="chat-messages" class="chat-messages">
-                <div id="empty-chat" class="empty-chat">
-                    <div class="empty-icon" aria-hidden="true">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            <!-- Expanded Sidebar Content -->
+            <div class="sidebar-expanded">
+                <div class="sidebar-sticky-head">
+                    <div class="segmented-tabs" role="tablist" aria-label="Sidebar view">
+                        <button type="button" id="tab-library" class="seg-tab active" role="tab" aria-selected="true" aria-controls="panel-library">Library</button>
+                        <button type="button" id="tab-chats" class="seg-tab" role="tab" aria-selected="false" aria-controls="panel-chats">Chats</button>
+                    </div>
+                    <button type="button" id="close-sidebar-btn" class="icon-btn icon-btn-sm mobile-only-btn" aria-label="Close sidebar" title="Close sidebar">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
                         </svg>
+                    </button>
+                </div>
+
+                <!-- Compact "+ Add PDF" Expandable Upload -->
+                <div class="upload-drawer-wrap">
+                    <button type="button" id="toggle-upload-btn" class="add-pdf-row" aria-expanded="false" aria-controls="upload-form">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+                        </svg>
+                        <span>Add PDF</span>
+                    </button>
+
+                    <form id="upload-form" class="upload-form" novalidate hidden>
+                        <label for="pdf-file" id="dropzone" class="dropzone" tabindex="0">
+                            <input type="file" id="pdf-file" name="file" accept=".pdf,application/pdf" hidden>
+                            <div class="dropzone-icon" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                    <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                                </svg>
+                            </div>
+                            <div class="dropzone-text">
+                                <p class="dropzone-title">Drop PDF or <span>browse</span></p>
+                                <p class="dropzone-hint">Text &amp; OCR · Up to 10 MB</p>
+                            </div>
+                        </label>
+
+                        <div id="selected-file-info" class="selected-file-info" hidden>
+                            <div class="selected-file-meta">
+                                <span id="selected-file-name" class="selected-file-name"></span>
+                                <span id="selected-file-size" class="selected-file-size"></span>
+                            </div>
+                            <button type="button" id="clear-selected-file" class="icon-close-btn" aria-label="Remove selected file" title="Remove file">×</button>
+                        </div>
+
+                        <div id="upload-progress-wrap" class="upload-progress-card" hidden>
+                            <div class="upload-progress-head">
+                                <span id="upload-progress-label" class="upload-progress-label">Uploading...</span>
+                                <button type="button" id="cancel-upload-btn" class="text-link-btn">Cancel</button>
+                            </div>
+                            <div class="upload-progress-track">
+                                <div id="upload-progress-bar" class="upload-progress-bar"></div>
+                            </div>
+                            <div class="upload-stepper" aria-hidden="true">
+                                <span class="step-dot" data-step="upload">Upload</span>
+                                <span class="step-dot" data-step="extract">Extract</span>
+                                <span class="step-dot" data-step="index">Index</span>
+                                <span class="step-dot" data-step="ready">Ready</span>
+                            </div>
+                        </div>
+
+                        <button type="submit" id="upload-button" class="primary-button full-width" hidden>
+                            <span class="btn-spinner" hidden aria-hidden="true"></span>
+                            <span class="btn-text">Upload &amp; Process PDF</span>
+                        </button>
+
+                        <div id="upload-status" class="upload-status" role="status" aria-live="polite" hidden></div>
+                    </form>
+                </div>
+
+                <!-- Tab 1: Library -->
+                <section id="panel-library" class="sidebar-panel" role="tabpanel" aria-labelledby="tab-library">
+                    <div id="library-meta-row" class="library-meta-row" hidden>
+                        <span id="selected-count-badge" class="selected-counter">0 of 0 selected</span>
+                        <button type="button" id="library-select-toggle" class="text-link-btn">Select all</button>
                     </div>
-                    <p class="empty-chat-title">Start a grounded conversation</p>
-                    <p class="empty-chat-desc">
-                        Upload or select one or more PDFs on the left to ask questions with page-level citations.
-                    </p>
-                    <div id="starter-prompts" class="starter-prompts" hidden>
-                        <button type="button" class="prompt-chip" data-prompt="Summarize the selected document(s).">
-                            Summarize document(s)
-                        </button>
-                        <button type="button" class="prompt-chip" data-prompt="What are the key takeaways?">
-                            What are the key takeaways?
-                        </button>
-                        <button type="button" class="prompt-chip" data-prompt="List the main topics covered.">
-                            List the main topics covered
-                        </button>
+
+                    <div id="document-list" class="document-list"></div>
+
+                    <div id="library-actions" class="library-actions-bar" hidden>
+                        <button type="button" id="insights-button" class="secondary-button">Executive Brief</button>
+                        <button type="button" id="quiz-button" class="secondary-button">Quiz Me</button>
+                        <button type="button" id="library-compare-btn" class="secondary-button" hidden>Compare</button>
                     </div>
+                </section>
+
+                <!-- Tab 2: Chats -->
+                <section id="panel-chats" class="sidebar-panel" role="tabpanel" aria-labelledby="tab-chats" hidden>
+                    <div class="chats-top-actions">
+                        <button type="button" id="new-chat-btn" class="secondary-button full-width">
+                            + New chat
+                        </button>
+                        <div id="chat-search-wrap" class="chat-search-wrap" hidden>
+                            <input type="search" id="chat-search-input" class="chat-search-input" placeholder="Filter chats..." aria-label="Filter saved chats">
+                        </div>
+                    </div>
+                    <div id="conversation-list" class="conversation-list"></div>
+                </section>
+            </div>
+
+            <!-- Full-sidebar Drop Overlay -->
+            <div id="sidebar-drop-overlay" class="sidebar-drop-overlay" hidden aria-hidden="true">
+                <div class="drop-overlay-inner">Drop PDF to upload</div>
+            </div>
+        </nav>
+
+        <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+        <!-- Chat Stage -->
+        <main id="chat-stage" class="chat-stage">
+            <div id="offline-banner" class="status-banner status-banner-warn" role="alert" hidden>
+                <span>You are offline. Reconnect to upload PDFs or ask questions.</span>
+            </div>
+            <div id="ready-banner" class="status-banner status-banner-warn" role="status" hidden>
+                <span>Service starting up — retrying readiness check...</span>
+            </div>
+
+            <!-- Executive Brief Cover Sheet -->
+            <div id="insights-banner" class="insights-banner" hidden>
+                <div class="insights-inner">
+                    <div class="insights-header">
+                        <strong>Executive Brief</strong>
+                        <button type="button" id="close-insights" class="icon-close-btn" aria-label="Close Executive Brief">×</button>
+                    </div>
+                    <div id="insights-content" class="insights-content"></div>
                 </div>
             </div>
 
-            <div class="question-area">
-                <form id="question-form" class="question-form">
-                    <input
-                        type="text"
-                        id="question"
-                        placeholder="Select a PDF first to ask a question..."
-                        autocomplete="off"
-                        disabled
-                        required
-                    >
-                    <button type="submit" id="ask-button" class="primary-button send-button" disabled>
-                        <span>Ask</span>
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <line x1="22" y1="2" x2="11" y2="13"/>
-                            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-                        </svg>
-                    </button>
-                </form>
+            <div id="chat-messages" class="chat-messages" aria-live="polite" aria-busy="false">
+                <div id="empty-chat" class="empty-chat"></div>
             </div>
-        </section>
-    </main>
+
+            <button type="button" id="jump-to-latest" class="jump-latest-btn" hidden aria-label="Jump to latest message">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/>
+                </svg>
+                <span>Jump to latest</span>
+            </button>
+
+            <!-- Composer Dock -->
+            <div class="composer-dock">
+                <div id="no-doc-banner" class="no-doc-banner" hidden>
+                    <span id="no-doc-banner-text">No document selected for this chat.</span>
+                    <button type="button" id="choose-doc-btn" class="secondary-button">Choose document</button>
+                </div>
+
+                <div class="composer-sheet">
+                    <div id="composer-scope-row" class="composer-scope-row">
+                        <div id="composer-scope-chips" class="composer-scope-chips"></div>
+                    </div>
+
+                    <form id="question-form" class="question-form" aria-label="Ask a question about your PDFs">
+                        <textarea
+                            id="question"
+                            rows="1"
+                            placeholder="Ask a question about your PDF..."
+                            aria-label="Your question"
+                            aria-describedby="composer-state-desc"
+                            autocomplete="off"
+                        ></textarea>
+                        <span id="composer-state-desc" class="sr-only"></span>
+
+                        <div class="composer-bottom-bar">
+                            <div class="composer-tools-left">
+                                <!-- Custom Accessible Persona Listbox -->
+                                <div class="popover-anchor">
+                                    <button
+                                        type="button"
+                                        id="persona-btn"
+                                        class="mode-chip-btn"
+                                        aria-haspopup="listbox"
+                                        aria-expanded="false"
+                                        aria-controls="persona-listbox"
+                                    >
+                                        <span id="persona-btn-label">General</span>
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                            <polyline points="6 9 12 15 18 9"/>
+                                        </svg>
+                                    </button>
+                                    <ul id="persona-listbox" class="listbox-panel" role="listbox" aria-label="Assistant mode" hidden>
+                                        <li role="option" data-value="general" aria-selected="true">
+                                            <strong>General</strong><span>Clear, concise grounded answers</span>
+                                        </li>
+                                        <li role="option" data-value="research" aria-selected="false">
+                                            <strong>Research Analyst</strong><span>Methodology, metrics &amp; evidence</span>
+                                        </li>
+                                        <li role="option" data-value="legal" aria-selected="false">
+                                            <strong>Legal Reviewer</strong><span>Clauses, obligations &amp; risks</span>
+                                        </li>
+                                        <li role="option" data-value="tutor" aria-selected="false">
+                                            <strong>Study Tutor</strong><span>Step-by-step plain explanations</span>
+                                        </li>
+                                        <li role="option" data-value="json" aria-selected="false">
+                                            <strong>Structured JSON</strong><span>Valid JSON extracted from context</span>
+                                        </li>
+                                    </ul>
+                                </div>
+
+                                <label id="compare-toggle-wrap" class="compare-toggle" hidden>
+                                    <input type="checkbox" id="compare-mode-checkbox">
+                                    <span>Compare PDFs</span>
+                                </label>
+                            </div>
+
+                            <div class="composer-tools-right">
+                                <div class="popover-anchor">
+                                    <button type="button" id="kbd-help-btn" class="icon-btn icon-btn-sm" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</button>
+                                    <div id="kbd-help-popover" class="popover-panel popover-narrow popover-up" role="dialog" aria-label="Keyboard shortcuts" hidden>
+                                        <p class="popover-title">Shortcuts</p>
+                                        <p class="popover-copy"><kbd>Enter</kbd> Send · <kbd>Shift+Enter</kbd> New line<br><kbd>Ctrl/Cmd+K</kbd> New chat · <kbd>Ctrl/Cmd+B</kbd> Sidebar</p>
+                                    </div>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    id="voice-input-button"
+                                    class="icon-btn voice-button"
+                                    title="Ask by voice"
+                                    aria-label="Ask by voice"
+                                >
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                                        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                                        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                                        <line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>
+                                    </svg>
+                                </button>
+
+                                <button type="submit" id="ask-button" class="primary-button send-button" disabled aria-label="Send question" title="Send question">
+                                    <svg class="icon-send" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                        <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                                    </svg>
+                                    <svg class="icon-stop" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden>
+                                        <rect x="5" y="5" width="14" height="14" rx="2"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </main>
+
+        <!-- Single Right-Hand Source Viewer Panel (Desktop Side Panel / Mobile Bottom Sheet) -->
+        <aside id="source-viewer" class="source-viewer" aria-label="Source viewer" hidden>
+            <div class="viewer-header">
+                <div class="viewer-title-group">
+                    <h2 id="viewer-doc-title" class="viewer-doc-title">Source</h2>
+                    <span id="viewer-page-indicator" class="viewer-page-indicator">p. 1</span>
+                </div>
+                <button type="button" id="close-viewer-btn" class="icon-btn icon-btn-sm" aria-label="Close source viewer" title="Close (Esc)">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                    </svg>
+                </button>
+            </div>
+
+            <div class="viewer-toolbar">
+                <div class="segmented-tabs" role="tablist" aria-label="Source view mode">
+                    <button type="button" id="viewer-tab-page" class="seg-tab active" role="tab" aria-selected="true">Page</button>
+                    <button type="button" id="viewer-tab-passage" class="seg-tab" role="tab" aria-selected="false">Passage</button>
+                </div>
+
+                <div class="viewer-nav-group">
+                    <button type="button" id="viewer-prev-btn" class="icon-btn icon-btn-sm" aria-label="Previous source or page" title="Previous">‹</button>
+                    <button type="button" id="viewer-next-btn" class="icon-btn icon-btn-sm" aria-label="Next source or page" title="Next">›</button>
+                </div>
+            </div>
+
+            <div id="viewer-page-pane" class="viewer-pane">
+                <div class="viewer-zoom-bar">
+                    <button type="button" class="zoom-btn active" data-zoom="fit">Fit</button>
+                    <button type="button" class="zoom-btn" data-zoom="100">100%</button>
+                    <button type="button" class="zoom-btn" data-zoom="150">150%</button>
+                </div>
+                <div id="viewer-img-wrap" class="viewer-img-wrap">
+                    <div id="viewer-img-skeleton" class="skeleton-page" hidden></div>
+                    <img id="viewer-page-img" class="viewer-page-img" alt="Rendered PDF page">
+                </div>
+            </div>
+
+            <div id="viewer-passage-pane" class="viewer-pane" hidden>
+                <div id="viewer-passage-text" class="viewer-passage-highlight"></div>
+            </div>
+
+            <div class="viewer-footer">
+                <button type="button" id="viewer-copy-quote" class="secondary-button">Copy quote</button>
+                <button type="button" id="viewer-ask-passage" class="primary-button">Ask about this</button>
+            </div>
+        </aside>
+    </div>
 </div>
 
-<script src="{{ url_for('static', filename='script.js') }}"></script>
+<!-- Quiz Modal -->
+<div id="quiz-modal" class="modal-backdrop" hidden>
+    <div class="modal-card quiz-modal-card" role="dialog" aria-modal="true" aria-labelledby="quiz-modal-title">
+        <div class="modal-header">
+            <h3 id="quiz-modal-title">Interactive PDF Quiz</h3>
+            <button type="button" id="close-quiz-modal" class="icon-close-btn" aria-label="Close quiz">×</button>
+        </div>
+        <div id="quiz-body" class="modal-body quiz-body"></div>
+    </div>
+</div>
+
+<!-- Confirm Modal -->
+<div id="confirm-modal" class="modal-backdrop" hidden>
+    <div class="modal-card confirm-modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+        <div class="modal-header">
+            <h3 id="confirm-modal-title">Confirm action</h3>
+            <button type="button" id="close-confirm-modal" class="icon-close-btn" aria-label="Cancel">×</button>
+        </div>
+        <div class="modal-body confirm-body">
+            <p id="confirm-modal-message">Are you sure?</p>
+            <div class="confirm-actions">
+                <button type="button" id="confirm-cancel-btn" class="secondary-button">Cancel</button>
+                <button type="button" id="confirm-ok-btn" class="primary-button">Confirm</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Rename Modal -->
+<div id="rename-modal" class="modal-backdrop" hidden>
+    <div class="modal-card confirm-modal-card" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title">
+        <div class="modal-header">
+            <h3 id="rename-modal-title">Rename</h3>
+            <button type="button" id="close-rename-modal" class="icon-close-btn" aria-label="Cancel">×</button>
+        </div>
+        <form id="rename-form" class="modal-body confirm-body">
+            <input type="text" id="rename-input" class="rename-input" required>
+            <div class="confirm-actions">
+                <button type="button" id="rename-cancel-btn" class="secondary-button">Cancel</button>
+                <button type="submit" class="primary-button">Save</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Toast Region -->
+<div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+<script src="{{ url_for('static', filename='script.js', v='13') }}"></script>
 </body>
 </html>

@@ -1,38 +1,430 @@
-// -------------------------
-// State
-// -------------------------
+// ============================================================================
+// Talk to PDF — Vellum & Ink Frontend
+// ============================================================================
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const VALID_MODES = ["general", "research", "legal", "tutor", "json"];
+
+// Global state (preserved keys for compatibility)
 let documents = [];
-let selectedDocumentIds = new Set();
+let selectedDocumentIds = new Set(
+    JSON.parse(localStorage.getItem("talktopdf-selected-docs") || "[]")
+);
 let chatHistory = [];
+let conversationLog = [];
+let activeConversationId = null;
+let activeConversationDocName = null;
+let conversations = [];
+let pinnedChatIds = new Set(
+    JSON.parse(localStorage.getItem("talktopdf-pinned-chats") || "[]")
+);
+let renamedDocs = JSON.parse(localStorage.getItem("talktopdf-doc-names") || "{}");
+let renamedChats = JSON.parse(localStorage.getItem("talktopdf-chat-names") || "{}");
+let currentPersona = "general";
+let currentStreamController = null;
+let activeUploadXhr = null;
+let pendingDeleteTimers = new Map();
+let chatSearchQuery = "";
 
-// -------------------------
+// Source Viewer state
+let viewerSources = [];
+let viewerSourceIndex = 0;
+let viewerDocId = null;
+let viewerPage = 1;
+let viewerZoom = "fit";
+let viewerReturnFocusEl = null;
+
 // Elements
-// -------------------------
+const $ = (id) => document.getElementById(id);
 
-const uploadForm = document.getElementById("upload-form");
-const fileInput = document.getElementById("pdf-file");
-const dropzone = document.getElementById("dropzone");
-const selectedFileInfo = document.getElementById("selected-file-info");
-const selectedFileName = document.getElementById("selected-file-name");
-const selectedFileSize = document.getElementById("selected-file-size");
-const uploadButton = document.getElementById("upload-button");
-const uploadStatus = document.getElementById("upload-status");
+const sidebar = $("sidebar");
+const sidebarToggle = $("sidebar-toggle");
+const closeSidebarBtn = $("close-sidebar-btn");
+const sidebarBackdrop = $("sidebar-backdrop");
+const sidebarDropOverlay = $("sidebar-drop-overlay");
+const tabLibrary = $("tab-library");
+const tabChats = $("tab-chats");
+const panelLibrary = $("panel-library");
+const panelChats = $("panel-chats");
+const railAddBtn = $("rail-add-btn");
+const railLibraryBtn = $("rail-library-btn");
+const railChatsBtn = $("rail-chats-btn");
+const railNewChatBtn = $("rail-new-chat-btn");
 
-const documentList = document.getElementById("document-list");
-const selectedCountBadge = document.getElementById("selected-count-badge");
+const toggleUploadBtn = $("toggle-upload-btn");
+const uploadForm = $("upload-form");
+const fileInput = $("pdf-file");
+const dropzone = $("dropzone");
+const selectedFileInfo = $("selected-file-info");
+const selectedFileName = $("selected-file-name");
+const selectedFileSize = $("selected-file-size");
+const clearSelectedFileBtn = $("clear-selected-file");
+const uploadProgressWrap = $("upload-progress-wrap");
+const uploadProgressBar = $("upload-progress-bar");
+const uploadProgressLabel = $("upload-progress-label");
+const cancelUploadBtn = $("cancel-upload-btn");
+const uploadButton = $("upload-button");
+const uploadStatus = $("upload-status");
 
-const chatSubtitle = document.getElementById("chat-subtitle");
-const chatMessages = document.getElementById("chat-messages");
-const clearChatButton = document.getElementById("clear-chat");
-const questionForm = document.getElementById("question-form");
-const questionInput = document.getElementById("question");
-const askButton = document.getElementById("ask-button");
+const libraryMetaRow = $("library-meta-row");
+const selectedCountBadge = $("selected-count-badge");
+const librarySelectToggle = $("library-select-toggle");
+const documentList = $("document-list");
+const libraryActions = $("library-actions");
+const insightsButton = $("insights-button");
+const quizButton = $("quiz-button");
+const libraryCompareBtn = $("library-compare-btn");
 
-// -------------------------
-// Helpers
-// -------------------------
+const conversationList = $("conversation-list");
+const newChatBtn = $("new-chat-btn");
+const chatSearchWrap = $("chat-search-wrap");
+const chatSearchInput = $("chat-search-input");
+
+const docSwitcherBtn = $("doc-switcher-btn");
+const docSwitcherLabel = $("doc-switcher-label");
+const docSwitcherPopover = $("doc-switcher-popover");
+const docSwitcherList = $("doc-switcher-list");
+const docSwitcherSelectAll = $("doc-switcher-select-all");
+const ragInfoBtn = $("rag-info-btn");
+const ragInfoPopover = $("rag-info-popover");
+const exportMenuBtn = $("export-menu-btn");
+const exportMenu = $("export-menu");
+const exportChatBtn = $("export-chat");
+const exportCopyBtn = $("export-copy-btn");
+const exportPrintBtn = $("export-print-btn");
+const headerMoreBtn = $("header-more-btn");
+const headerMoreMenu = $("header-more-menu");
+const clearChatBtn = $("clear-chat");
+
+const offlineBanner = $("offline-banner");
+const readyBanner = $("ready-banner");
+const insightsBanner = $("insights-banner");
+const insightsContent = $("insights-content");
+const closeInsightsBtn = $("close-insights");
+const chatMessages = $("chat-messages");
+const jumpToLatestBtn = $("jump-to-latest");
+const noDocBanner = $("no-doc-banner");
+const noDocBannerText = $("no-doc-banner-text");
+const chooseDocBtn = $("choose-doc-btn");
+
+const composerScopeChips = $("composer-scope-chips");
+const questionForm = $("question-form");
+const questionInput = $("question");
+const composerStateDesc = $("composer-state-desc");
+const personaBtn = $("persona-btn");
+const personaBtnLabel = $("persona-btn-label");
+const personaListbox = $("persona-listbox");
+const compareToggleWrap = $("compare-toggle-wrap");
+const compareModeCheckbox = $("compare-mode-checkbox");
+const kbdHelpBtn = $("kbd-help-btn");
+const kbdHelpPopover = $("kbd-help-popover");
+const voiceInputButton = $("voice-input-button");
+const askButton = $("ask-button");
+
+const sourceViewer = $("source-viewer");
+const viewerDocTitle = $("viewer-doc-title");
+const viewerPageIndicator = $("viewer-page-indicator");
+const closeViewerBtn = $("close-viewer-btn");
+const viewerTabPage = $("viewer-tab-page");
+const viewerTabPassage = $("viewer-tab-passage");
+const viewerPrevBtn = $("viewer-prev-btn");
+const viewerNextBtn = $("viewer-next-btn");
+const viewerPagePane = $("viewer-page-pane");
+const viewerPassagePane = $("viewer-passage-pane");
+const viewerImgSkeleton = $("viewer-img-skeleton");
+const viewerPageImg = $("viewer-page-img");
+const viewerPassageText = $("viewer-passage-text");
+const viewerCopyQuote = $("viewer-copy-quote");
+const viewerAskPassage = $("viewer-ask-passage");
+
+const quizModal = $("quiz-modal");
+const quizBody = $("quiz-body");
+const closeQuizModal = $("close-quiz-modal");
+const confirmModal = $("confirm-modal");
+const confirmModalMessage = $("confirm-modal-message");
+const confirmCancelBtn = $("confirm-cancel-btn");
+const confirmOkBtn = $("confirm-ok-btn");
+const closeConfirmModal = $("close-confirm-modal");
+const renameModal = $("rename-modal");
+const renameModalTitle = $("rename-modal-title");
+const renameForm = $("rename-form");
+const renameInput = $("rename-input");
+const renameCancelBtn = $("rename-cancel-btn");
+const closeRenameModal = $("close-rename-modal");
+const toastContainer = $("toast-container");
+
+// ============================================================================
+// Accessible Layer & Dialog Stack Manager (Focus Trap, Restore, Top-Most Esc)
+// ============================================================================
+
+const layerStack = [];
+
+function getFocusable(container) {
+    return [...container.querySelectorAll(
+        'a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    )].filter((el) => !el.hidden && el.offsetParent !== null);
+}
+
+function openLayer(el, { trigger = null, isModal = false, onClose = null } = {}) {
+    if (!el.hidden) return;
+    el.hidden = false;
+    const entry = { el, trigger: trigger || document.activeElement, isModal, onClose };
+    layerStack.push(entry);
+
+    if (isModal) {
+        const focusables = getFocusable(el);
+        if (focusables[0]) focusables[0].focus();
+    }
+}
+
+function closeLayer(el) {
+    const idx = layerStack.findIndex((item) => item.el === el);
+    if (idx === -1) {
+        el.hidden = true;
+        return;
+    }
+    const [entry] = layerStack.splice(idx, 1);
+    el.hidden = true;
+    if (entry.trigger && typeof entry.trigger.setAttribute === "function") {
+        entry.trigger.setAttribute("aria-expanded", "false");
+    }
+    if (entry.onClose) entry.onClose();
+    if (entry.trigger && typeof entry.trigger.focus === "function" && document.contains(entry.trigger)) {
+        entry.trigger.focus();
+    }
+}
+
+function closeTopLayer() {
+    if (layerStack.length > 0) {
+        const top = layerStack[layerStack.length - 1];
+        closeLayer(top.el);
+        return true;
+    }
+    if (window.innerWidth <= 900 && !sidebar.classList.contains("collapsed")) {
+        setSidebarCollapsed(true);
+        return true;
+    }
+    return false;
+}
+
+document.addEventListener("keydown", (event) => {
+    // Focus trap for top-most modal
+    if (event.key === "Tab" && layerStack.length > 0) {
+        const top = layerStack[layerStack.length - 1];
+        if (top.isModal) {
+            const focusables = getFocusable(top.el);
+            if (focusables.length) {
+                const first = focusables[0];
+                const last = focusables[focusables.length - 1];
+                if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first.focus();
+                }
+            }
+        }
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setSidebarCollapsed(!sidebar.classList.contains("collapsed"));
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        startNewChat();
+        questionInput.focus();
+    } else if (event.key === "Escape") {
+        if (closeTopLayer()) event.preventDefault();
+    }
+});
+
+// Close popovers/menus on outside click
+document.addEventListener("click", (event) => {
+    for (let i = layerStack.length - 1; i >= 0; i--) {
+        const { el, trigger, isModal } = layerStack[i];
+        if (isModal) continue;
+        if (!el.contains(event.target) && (!trigger || !trigger.contains(event.target))) {
+            closeLayer(el);
+        }
+    }
+});
+
+function togglePopover(panel, trigger) {
+    if (panel.hidden) {
+        trigger.setAttribute("aria-expanded", "true");
+        openLayer(panel, { trigger, isModal: false });
+    } else {
+        closeLayer(panel);
+    }
+}
+
+// ============================================================================
+// Toasts, Confirm & Rename Dialogs
+// ============================================================================
+
+function showToast(message, { type = "info", actionLabel = null, onAction = null, duration = 4000 } = {}) {
+    const toast = document.createElement("div");
+    toast.classList.add("toast");
+    toast.setAttribute("role", type === "error" ? "alert" : "status");
+    if (type === "error") toast.classList.add("toast-error");
+
+    const textSpan = document.createElement("span");
+    textSpan.textContent = message;
+    toast.appendChild(textSpan);
+
+    let timer = null;
+    const dismiss = () => {
+        clearTimeout(timer);
+        toast.remove();
+    };
+
+    if (actionLabel && onAction) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.classList.add("toast-action");
+        btn.textContent = actionLabel;
+        btn.addEventListener("click", () => {
+            onAction();
+            dismiss();
+        });
+        toast.appendChild(btn);
+    }
+
+    toast.addEventListener("mouseenter", () => clearTimeout(timer));
+    toast.addEventListener("mouseleave", () => { timer = setTimeout(dismiss, duration); });
+
+    toastContainer.appendChild(toast);
+    timer = setTimeout(dismiss, duration);
+    return dismiss;
+}
+
+let confirmCallback = null;
+function openConfirm(message, onConfirm, trigger = null) {
+    confirmModalMessage.textContent = message;
+    confirmCallback = onConfirm;
+    openLayer(confirmModal, { trigger, isModal: true });
+}
+
+confirmCancelBtn.addEventListener("click", () => closeLayer(confirmModal));
+closeConfirmModal.addEventListener("click", () => closeLayer(confirmModal));
+confirmModal.addEventListener("click", (e) => { if (e.target === confirmModal) closeLayer(confirmModal); });
+confirmOkBtn.addEventListener("click", () => {
+    const cb = confirmCallback;
+    confirmCallback = null;
+    closeLayer(confirmModal);
+    if (cb) cb();
+});
+
+let renameCallback = null;
+function openRenameDialog(title, currentVal, onSave, trigger = null) {
+    renameModalTitle.textContent = title;
+    renameInput.value = currentVal;
+    renameCallback = onSave;
+    openLayer(renameModal, { trigger, isModal: true });
+    renameInput.select();
+}
+
+renameCancelBtn.addEventListener("click", () => closeLayer(renameModal));
+closeRenameModal.addEventListener("click", () => closeLayer(renameModal));
+renameModal.addEventListener("click", (e) => { if (e.target === renameModal) closeLayer(renameModal); });
+renameForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = renameInput.value.trim();
+    const cb = renameCallback;
+    renameCallback = null;
+    closeLayer(renameModal);
+    if (val && cb) cb(val);
+});
+
+// ============================================================================
+// 3-Way Theme Control (System / Light / Dark)
+// ============================================================================
+
+function applyThemePref(pref) {
+    const isDark = pref === "dark" || (pref === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+    document.documentElement.setAttribute("data-theme-pref", pref);
+    localStorage.setItem("talktopdf-theme", pref);
+
+    document.querySelectorAll(".theme-seg-btn").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.dataset.themeChoice === pref ? "true" : "false");
+    });
+}
+
+applyThemePref(localStorage.getItem("talktopdf-theme") || "system");
+window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if ((localStorage.getItem("talktopdf-theme") || "system") === "system") {
+        applyThemePref("system");
+    }
+});
+
+document.querySelectorAll(".theme-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => applyThemePref(btn.dataset.themeChoice));
+});
+
+// ============================================================================
+// Sidebar, Tabs & Mobile Default Collapse
+// ============================================================================
+
+function setSidebarCollapsed(collapsed) {
+    sidebar.classList.toggle("collapsed", collapsed);
+    sidebarToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    localStorage.setItem("talktopdf-sidebar-collapsed", collapsed ? "1" : "0");
+    if (sidebarBackdrop) {
+        const isMobile = window.innerWidth <= 900;
+        sidebarBackdrop.hidden = collapsed || !isMobile;
+    }
+}
+
+const storedSidebar = localStorage.getItem("talktopdf-sidebar-collapsed");
+if (storedSidebar === "1" || (storedSidebar === null && window.innerWidth <= 900)) {
+    setSidebarCollapsed(true);
+} else {
+    setSidebarCollapsed(false);
+}
+
+sidebarToggle.addEventListener("click", () => setSidebarCollapsed(!sidebar.classList.contains("collapsed")));
+closeSidebarBtn.addEventListener("click", () => setSidebarCollapsed(true));
+sidebarBackdrop.addEventListener("click", () => setSidebarCollapsed(true));
+
+function switchSidebarTab(tabName) {
+    const isLib = tabName === "library";
+    tabLibrary.classList.toggle("active", isLib);
+    tabLibrary.setAttribute("aria-selected", String(isLib));
+    tabChats.classList.toggle("active", !isLib);
+    tabChats.setAttribute("aria-selected", String(!isLib));
+    panelLibrary.hidden = !isLib;
+    panelChats.hidden = isLib;
+}
+
+tabLibrary.addEventListener("click", () => switchSidebarTab("library"));
+tabChats.addEventListener("click", () => switchSidebarTab("chats"));
+
+railAddBtn.addEventListener("click", () => {
+    setSidebarCollapsed(false);
+    switchSidebarTab("library");
+    uploadForm.hidden = false;
+    toggleUploadBtn.setAttribute("aria-expanded", "true");
+});
+railLibraryBtn.addEventListener("click", () => { setSidebarCollapsed(false); switchSidebarTab("library"); });
+railChatsBtn.addEventListener("click", () => { setSidebarCollapsed(false); switchSidebarTab("chats"); });
+railNewChatBtn.addEventListener("click", () => { startNewChat(); questionInput.focus(); });
+
+// ============================================================================
+// Helpers: Middle Ellipsis, Relative Time, Escaping
+// ============================================================================
+
+function middleEllipsis(name, maxLen = 28) {
+    if (!name || name.length <= maxLen) return name || "";
+    const dotIdx = name.lastIndexOf(".");
+    const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
+    const keep = maxLen - ext.length - 3;
+    if (keep < 6) return name.slice(0, maxLen - 3) + "...";
+    const front = Math.ceil(keep * 0.65);
+    const back = Math.floor(keep * 0.35);
+    return `${name.slice(0, front)}...${name.slice(name.length - ext.length - back)}`;
+}
 
 function formatBytes(bytes) {
     if (bytes < 1024) return `${bytes} B`;
@@ -40,40 +432,29 @@ function formatBytes(bytes) {
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function setUploadStatus(message, statusType) {
-    uploadStatus.textContent = message;
-    uploadStatus.classList.remove("status-processing", "status-success", "status-error");
-    if (statusType) {
-        uploadStatus.classList.add(statusType);
-    }
+function formatRelativeTime(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return "";
+    const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (diffSec < 60) return "just now";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function updateChatAvailability() {
-    const count = selectedDocumentIds.size;
-    const enabled = count > 0;
-
-    questionInput.disabled = !enabled;
-    askButton.disabled = !enabled;
-    selectedCountBadge.textContent = `${count} selected`;
-
-    if (!enabled) {
-        questionInput.placeholder = "Select a PDF first to ask a question...";
-        chatSubtitle.textContent = "Upload or select a PDF to begin";
-    } else if (count === 1) {
-        const docId = [...selectedDocumentIds][0];
-        const doc = documents.find((d) => d.document_id === docId);
-        const name = doc ? doc.filename : "Active PDF";
-        questionInput.placeholder = "Ask something about your PDF...";
-        chatSubtitle.textContent = `Chatting with: ${name}`;
-    } else {
-        questionInput.placeholder = `Ask across ${count} selected PDFs...`;
-        chatSubtitle.textContent = `Chatting across ${count} PDFs`;
-    }
-
-    const starterPrompts = document.getElementById("starter-prompts");
-    if (starterPrompts) {
-        starterPrompts.hidden = !enabled;
-    }
+function getDateGroup(isoStr) {
+    if (!isoStr) return "Earlier";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return "Earlier";
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const target = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    if (target.getTime() === today.getTime()) return "Today";
+    if (target.getTime() === yesterday.getTime()) return "Yesterday";
+    return "Earlier";
 }
 
 function escapeHtml(text) {
@@ -82,88 +463,681 @@ function escapeHtml(text) {
     return div.innerHTML;
 }
 
-function renderMarkdownSafe(rawText) {
+function getDocDisplayName(doc) {
+    return renamedDocs[doc.document_id] || doc.filename;
+}
+
+// ============================================================================
+// Tolerant Citation Parser & Markdown Renderer
+// ============================================================================
+
+function parseCitationTokens(innerText, sources) {
+    // Supports: "5", "5, Page 90", "5, 7", "5, Page 90, 91", "Page 90", "5-7", "Source 5"
+    const cleaned = innerText.trim();
+    const refs = [];
+
+    // Range like "5-7"
+    const rangeMatch = cleaned.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+    if (rangeMatch) {
+        const start = parseInt(rangeMatch[1], 10);
+        const end = Math.min(parseInt(rangeMatch[2], 10), start + 10);
+        for (let n = start; n <= end; n++) refs.push({ type: "index", num: n });
+        return refs;
+    }
+
+    // "Page 90" or "Page 90, 91" or "p. 90"
+    if (/^(?:page|p\.?)\s*\d+/i.test(cleaned)) {
+        const pageNums = cleaned.match(/\d+/g) || [];
+        pageNums.forEach((p) => {
+            const pNum = parseInt(p, 10);
+            const matchIdx = sources.findIndex((s) => s.page_number === pNum);
+            if (matchIdx !== -1) {
+                refs.push({ type: "index", num: sources[matchIdx].index || matchIdx + 1, page: pNum });
+            } else {
+                refs.push({ type: "page", page: pNum });
+            }
+        });
+        return refs;
+    }
+
+    // "5, Page 90" or "5, Page 90, 91"
+    const idxPageMatch = cleaned.match(/^(\d+)\s*,\s*(?:page|p\.?)\s*([\d,\s]+)$/i);
+    if (idxPageMatch) {
+        const idx = parseInt(idxPageMatch[1], 10);
+        const firstPage = parseInt((idxPageMatch[2].match(/\d+/) || ["0"])[0], 10);
+        refs.push({ type: "index", num: idx, page: firstPage || null });
+        return refs;
+    }
+
+    // "Source 5" or "5, 7" or "5"
+    const nums = cleaned.match(/\d+/g);
+    if (nums && /^(?:source\s*)?\d+(?:\s*,\s*(?:source\s*)?\d+)*$/i.test(cleaned)) {
+        nums.forEach((n) => refs.push({ type: "index", num: parseInt(n, 10) }));
+        return refs;
+    }
+
+    return null;
+}
+
+function buildCitationGroupHtml(tokenGroups, sources) {
+    const chips = tokenGroups.map((ref) => {
+        if (ref.type === "page") {
+            return `<span class="cite-wrap"><button type="button" class="inline-cite is-unverified" data-page="${ref.page}" aria-label="Page ${ref.page} (unverified)">p.${ref.page}</button><span class="cite-popover" hidden><span class="cite-popover-head"><span>Page ${ref.page}</span><span>unverified</span></span><span>Not in retrieved passages</span></span></span>`;
+        }
+        const src = sources.find((s, idx) => (s.index || idx + 1) === ref.num);
+        const unverified = !src;
+        const pageNum = src ? src.page_number : ref.page;
+        const label = pageNum ? `${ref.num} · p.${pageNum}` : `${ref.num}`;
+        const title = src ? escapeHtml(src.filename || "Document") : "Unverified citation";
+        const snippet = src ? escapeHtml((src.snippet || "").slice(0, 140)) : "Not in retrieved set for this answer.";
+        const pageStr = pageNum ? `Page ${pageNum}` : "Source";
+        return `<span class="cite-wrap"><button type="button" class="inline-cite${unverified ? " is-unverified" : ""}" data-cite="${ref.num}" aria-label="Citation ${ref.num}, ${pageStr}">${label}</button><span class="cite-popover" hidden><span class="cite-popover-head"><span>${title} · ${pageStr}</span>${unverified ? "<span>unverified</span>" : `<span class="text-link-btn">Open page</span>`}</span><span>${snippet}</span></span></span>`;
+    });
+    return `<span class="cite-group">${chips.join("")}</span>`;
+}
+
+function renderMarkdownSafe(rawText, sources = []) {
     const escaped = escapeHtml(rawText);
     const lines = escaped.split(/\r?\n/);
     const htmlParts = [];
-    let inList = false;
+    let listType = null;
+    let i = 0;
 
-    const formatInline = (line) =>
-        line
+    const closeList = () => {
+        if (listType) {
+            htmlParts.push(`</${listType}>`);
+            listType = null;
+        }
+    };
+
+    const formatCitations = (text) => {
+        // Match runs of [ ... ] or full-width 【 ... 】
+        return text.replace(/((?:(?:\[|【)[^\]】]{1,40}(?:\]|】)\s*)+)/g, (fullRun) => {
+            const bracketMatches = [...fullRun.matchAll(/(?:\[|【)([^\]】]+)(?:\]|】)/g)];
+            const collected = [];
+            for (const m of bracketMatches) {
+                const parsed = parseCitationTokens(m[1], sources);
+                if (!parsed || parsed.length === 0) return fullRun;
+                collected.push(...parsed);
+            }
+            return buildCitationGroupHtml(collected, sources);
+        });
+    };
+
+    const formatInline = (line) => {
+        let out = line
             .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+            .replace(/\*(.+?)\*/g, "<em>$1</em>")
             .replace(/`([^`]+)`/g, "<code>$1</code>");
+        return formatCitations(out);
+    };
 
-    for (const line of lines) {
+    while (i < lines.length) {
+        const line = lines[i];
+
+        if (line.trim().startsWith("```")) {
+            closeList();
+            const lang = line.trim().slice(3).trim() || "text";
+            i++;
+            const codeLines = [];
+            while (i < lines.length && !lines[i].trim().startsWith("```")) {
+                codeLines.push(lines[i]);
+                i++;
+            }
+            htmlParts.push(
+                `<div class="code-block"><div class="code-block-header"><span>${lang}</span><button type="button" class="code-copy-btn">Copy</button></div><pre><code>${codeLines.join("\n")}</code></pre></div>`
+            );
+            i++;
+            continue;
+        }
+
+        if (
+            line.trim().startsWith("|") &&
+            i + 1 < lines.length &&
+            /^\s*\|?[\s:-]+\|/.test(lines[i + 1])
+        ) {
+            closeList();
+            const tableLines = [];
+            while (i < lines.length && lines[i].trim().startsWith("|")) {
+                tableLines.push(lines[i].trim());
+                i++;
+            }
+            const parseRow = (rowStr) => rowStr.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+            const headers = parseRow(tableLines[0]);
+            const bodyRows = tableLines.slice(2).map(parseRow);
+
+            let tableHtml = '<div class="table-wrap"><div class="table-toolbar">' +
+                '<button type="button" class="table-export-btn" data-export="csv">Download CSV</button>' +
+                '<button type="button" class="table-export-btn" data-export="json">Copy JSON</button>' +
+                '</div><table class="md-table"><thead><tr>';
+            headers.forEach((h) => { tableHtml += `<th>${formatInline(h)}</th>`; });
+            tableHtml += "</tr></thead><tbody>";
+            bodyRows.forEach((row) => {
+                tableHtml += "<tr>";
+                headers.forEach((_, colIdx) => { tableHtml += `<td>${formatInline(row[colIdx] || "")}</td>`; });
+                tableHtml += "</tr>";
+            });
+            tableHtml += "</tbody></table></div>";
+            htmlParts.push(tableHtml);
+            continue;
+        }
+
+        const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+        if (headingMatch) {
+            closeList();
+            const lvl = headingMatch[1].length;
+            htmlParts.push(`<h${lvl}>${formatInline(headingMatch[2])}</h${lvl}>`);
+            i++;
+            continue;
+        }
+
+        const quoteMatch = line.match(/^&gt;\s*(.+)$/);
+        if (quoteMatch) {
+            closeList();
+            htmlParts.push(`<blockquote>${formatInline(quoteMatch[1])}</blockquote>`);
+            i++;
+            continue;
+        }
+
         const bulletMatch = line.match(/^\s*[-*]\s+(.+)$/);
         if (bulletMatch) {
-            if (!inList) {
+            if (listType !== "ul") {
+                closeList();
                 htmlParts.push("<ul>");
-                inList = true;
+                listType = "ul";
             }
             htmlParts.push(`<li>${formatInline(bulletMatch[1])}</li>`);
-        } else {
-            if (inList) {
-                htmlParts.push("</ul>");
-                inList = false;
+            i++;
+            continue;
+        }
+
+        const orderedMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+        if (orderedMatch) {
+            if (listType !== "ol") {
+                closeList();
+                htmlParts.push("<ol>");
+                listType = "ol";
             }
-            if (line.trim() === "") {
-                continue;
-            }
+            htmlParts.push(`<li>${formatInline(orderedMatch[1])}</li>`);
+            i++;
+            continue;
+        }
+
+        closeList();
+        if (line.trim() !== "") {
             htmlParts.push(`<p>${formatInline(line)}</p>`);
         }
+        i++;
     }
 
-    if (inList) {
-        htmlParts.push("</ul>");
-    }
-
+    closeList();
     return htmlParts.join("") || `<p>${escaped}</p>`;
 }
 
+// ============================================================================
+// Coherent Document & Composer State
+// ============================================================================
+
+function saveSelectedDocsToStorage() {
+    localStorage.setItem("talktopdf-selected-docs", JSON.stringify([...selectedDocumentIds]));
+}
+
+function updateChatAvailability() {
+    const selectedDocs = documents.filter((d) => selectedDocumentIds.has(d.document_id));
+    const count = selectedDocs.length;
+    const hasDocs = count > 0;
+    const totalPages = selectedDocs.reduce((sum, d) => sum + (d.page_count || 0), 0);
+
+    // Header switcher chip + document title
+    docSwitcherBtn.classList.remove("is-active", "is-warning");
+    if (hasDocs) {
+        docSwitcherBtn.classList.add("is-active");
+        const firstName = getDocDisplayName(selectedDocs[0]);
+        const label = count === 1
+            ? `${middleEllipsis(firstName, 30)} · ${totalPages} pages`
+            : `${count} documents · ${totalPages} pages`;
+        docSwitcherLabel.textContent = label;
+        docSwitcherBtn.title = selectedDocs.map((d) => getDocDisplayName(d)).join(", ");
+        document.title = `${count === 1 ? firstName : `${count} PDFs`} — Talk to PDF`;
+    } else if (activeConversationId || chatHistory.length > 0) {
+        docSwitcherBtn.classList.add("is-warning");
+        const pastLabel = activeConversationDocName
+            ? `Past chat — ${middleEllipsis(activeConversationDocName, 20)} not selected`
+            : "Past chat — no document selected";
+        docSwitcherLabel.textContent = pastLabel;
+        docSwitcherBtn.title = "Select a document to continue asking questions";
+        document.title = "Talk to PDF";
+    } else {
+        docSwitcherLabel.textContent = "No document";
+        docSwitcherBtn.title = "Select or upload a PDF";
+        document.title = "Talk to PDF";
+    }
+
+    // Sidebar actions
+    libraryActions.hidden = !hasDocs;
+    libraryCompareBtn.hidden = count < 2;
+    compareToggleWrap.hidden = count < 2;
+    if (count < 2) compareModeCheckbox.checked = false;
+
+    // Composer scope chips
+    composerScopeChips.innerHTML = "";
+    selectedDocs.forEach((doc) => {
+        const chip = document.createElement("span");
+        chip.classList.add("scope-chip");
+        const name = getDocDisplayName(doc);
+        chip.innerHTML = `<span>${escapeHtml(middleEllipsis(name, 22))}</span>`;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.textContent = "×";
+        rm.setAttribute("aria-label", `Deselect ${name}`);
+        rm.addEventListener("click", () => {
+            selectedDocumentIds.delete(doc.document_id);
+            saveSelectedDocsToStorage();
+            renderDocumentList();
+        });
+        chip.appendChild(rm);
+        composerScopeChips.appendChild(chip);
+    });
+    const addScopeBtn = document.createElement("button");
+    addScopeBtn.type = "button";
+    addScopeBtn.classList.add("scope-chip", "scope-chip-add");
+    addScopeBtn.textContent = hasDocs ? "+ Add document" : "+ Choose document";
+    addScopeBtn.addEventListener("click", (e) => togglePopover(docSwitcherPopover, docSwitcherBtn));
+    composerScopeChips.appendChild(addScopeBtn);
+
+    // No-doc banner in composer
+    if (!hasDocs && (activeConversationId || chatHistory.length > 0)) {
+        noDocBanner.hidden = false;
+        noDocBannerText.textContent = activeConversationDocName
+            ? `Viewing a past chat — "${activeConversationDocName}" is no longer selected.`
+            : "Viewing a past chat — select a document to ask follow-ups.";
+    } else {
+        noDocBanner.hidden = true;
+    }
+
+    // Composer placeholder & state description
+    if (!hasDocs) {
+        questionInput.placeholder = documents.length
+            ? "Choose a document first to ask a question..."
+            : "Upload a PDF first to ask a question...";
+        composerStateDesc.textContent = "No document is currently selected.";
+    } else {
+        questionInput.placeholder = count === 1
+            ? `Ask about ${getDocDisplayName(selectedDocs[0])}...`
+            : `Ask across ${count} selected PDFs...`;
+        composerStateDesc.textContent = "";
+    }
+
+    updateSendButtonState();
+    renderDocSwitcherPopover();
+}
+
+function updateSendButtonState() {
+    const isStreaming = currentStreamController !== null;
+    const hasText = questionInput.value.trim().length > 0;
+    const sendIcon = askButton.querySelector(".icon-send");
+    const stopIcon = askButton.querySelector(".icon-stop");
+
+    if (isStreaming) {
+        askButton.disabled = false;
+        askButton.setAttribute("aria-label", "Stop generating");
+        askButton.title = "Stop generating";
+        sendIcon.hidden = true;
+        stopIcon.hidden = false;
+    } else {
+        askButton.disabled = !hasText;
+        askButton.setAttribute("aria-label", "Send question");
+        askButton.title = hasText ? "Send question" : "Type a question first";
+        sendIcon.hidden = false;
+        stopIcon.hidden = true;
+    }
+}
+
+function renderDocSwitcherPopover() {
+    if (!docSwitcherList) return;
+    if (!documents.length) {
+        docSwitcherList.innerHTML = '<p class="library-empty">No PDFs uploaded yet.</p>';
+        docSwitcherSelectAll.hidden = true;
+        return;
+    }
+    docSwitcherSelectAll.hidden = false;
+    docSwitcherSelectAll.textContent = selectedDocumentIds.size === documents.length ? "Select none" : "Select all";
+
+    docSwitcherList.innerHTML = "";
+    documents.forEach((doc) => {
+        const checked = selectedDocumentIds.has(doc.document_id);
+        const row = document.createElement("label");
+        row.classList.add("menu-item");
+        row.style.display = "flex";
+        row.style.alignItems = "center";
+        row.style.gap = "8px";
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = checked;
+        cb.addEventListener("change", () => {
+            if (cb.checked) selectedDocumentIds.add(doc.document_id);
+            else selectedDocumentIds.delete(doc.document_id);
+            saveSelectedDocsToStorage();
+            renderDocumentList();
+        });
+
+        const span = document.createElement("span");
+        span.textContent = `${middleEllipsis(getDocDisplayName(doc), 26)} (${doc.page_count}p)`;
+        row.appendChild(cb);
+        row.appendChild(span);
+        docSwitcherList.appendChild(row);
+    });
+}
+
+docSwitcherSelectAll.addEventListener("click", () => {
+    if (selectedDocumentIds.size === documents.length) selectedDocumentIds.clear();
+    else documents.forEach((d) => selectedDocumentIds.add(d.document_id));
+    saveSelectedDocsToStorage();
+    renderDocumentList();
+});
+
+docSwitcherBtn.addEventListener("click", () => togglePopover(docSwitcherPopover, docSwitcherBtn));
+ragInfoBtn.addEventListener("click", () => togglePopover(ragInfoPopover, ragInfoBtn));
+exportMenuBtn.addEventListener("click", () => togglePopover(exportMenu, exportMenuBtn));
+headerMoreBtn.addEventListener("click", () => togglePopover(headerMoreMenu, headerMoreBtn));
+kbdHelpBtn.addEventListener("click", () => togglePopover(kbdHelpPopover, kbdHelpBtn));
+chooseDocBtn.addEventListener("click", () => {
+    setSidebarCollapsed(false);
+    switchSidebarTab("library");
+});
+
+// ============================================================================
+// Onboarding & Empty State
+// ============================================================================
+
 function renderEmptyChat() {
-    const enabled = selectedDocumentIds.size > 0;
+    const selectedDocs = documents.filter((d) => selectedDocumentIds.has(d.document_id));
+    const hasDocs = selectedDocs.length > 0;
+
+    if (!documents.length && !conversations.length) {
+        chatMessages.innerHTML = `
+            <div id="empty-chat" class="empty-chat">
+                <h1 class="empty-chat-title">A quiet reading room for your PDFs</h1>
+                <p class="empty-chat-desc">Upload a document to ask grounded questions, inspect inline citations, and preview exact pages.</p>
+                <div class="onboarding-steps">
+                    <div class="onboarding-card"><span class="onboarding-num">1</span><h2>Add a PDF</h2><p>Drop a text or scanned PDF into the sidebar.</p></div>
+                    <div class="onboarding-card"><span class="onboarding-num">2</span><h2>Ask anything</h2><p>Get streaming answers with Hybrid BM25 + vector search.</p></div>
+                    <div class="onboarding-card"><span class="onboarding-num">3</span><h2>Check sources</h2><p>Click any citation chip to inspect the exact page.</p></div>
+                </div>
+                <div class="starter-prompts">
+                    <button type="button" id="onboarding-choose-btn" class="primary-button">Choose PDF</button>
+                </div>
+            </div>
+        `;
+        $("onboarding-choose-btn")?.addEventListener("click", () => {
+            setSidebarCollapsed(false);
+            switchSidebarTab("library");
+            uploadForm.hidden = false;
+            toggleUploadBtn.setAttribute("aria-expanded", "true");
+            fileInput.click();
+        });
+        return;
+    }
+
+    const firstDocName = hasDocs ? getDocDisplayName(selectedDocs[0]) : "";
     chatMessages.innerHTML = `
         <div id="empty-chat" class="empty-chat">
-            <div class="empty-icon" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                </svg>
-            </div>
-            <p class="empty-chat-title">Start a grounded conversation</p>
-            <p class="empty-chat-desc">
-                ${enabled
-                    ? "Ask a question below or pick a starter prompt."
-                    : "Upload or select one or more PDFs on the left to ask questions with page-level citations."}
-            </p>
-            <div id="starter-prompts" class="starter-prompts" ${enabled ? "" : "hidden"}>
-                <button type="button" class="prompt-chip" data-prompt="Summarize the selected document(s).">
-                    Summarize document(s)
-                </button>
-                <button type="button" class="prompt-chip" data-prompt="What are the key takeaways?">
-                    What are the key takeaways?
-                </button>
-                <button type="button" class="prompt-chip" data-prompt="List the main topics covered.">
-                    List the main topics covered
-                </button>
+            <h1 class="empty-chat-title">${hasDocs ? escapeHtml(middleEllipsis(firstDocName, 40)) : "Ask anything about your PDFs"}</h1>
+            <p class="empty-chat-desc">${hasDocs ? "Pick a starter question below or type your own." : "Select a document in the sidebar to begin."}</p>
+            <div id="starter-prompts" class="starter-prompts" ${hasDocs ? "" : "hidden"}>
+                <button type="button" class="prompt-chip" data-prompt="Summarize this document.">Summarize this document</button>
+                <button type="button" class="prompt-chip" data-prompt="What are the key takeaways?">Key takeaways</button>
+                <button type="button" class="prompt-chip" data-prompt="Explain page 1 in plain terms.">Explain page 1</button>
+                <button type="button" id="starter-brief-btn" class="prompt-chip">Executive Brief</button>
             </div>
         </div>
     `;
+    $("starter-brief-btn")?.addEventListener("click", () => insightsButton.click());
 }
 
-// -------------------------
-// Document Library
-// -------------------------
+// ============================================================================
+// Upload Drawer + Staged Stepper
+// ============================================================================
+
+toggleUploadBtn.addEventListener("click", () => {
+    const nextHidden = !uploadForm.hidden;
+    uploadForm.hidden = nextHidden;
+    toggleUploadBtn.setAttribute("aria-expanded", String(!nextHidden));
+});
+
+function setUploadStep(activeStep) {
+    const order = ["upload", "extract", "index", "ready"];
+    const idx = order.indexOf(activeStep);
+    document.querySelectorAll(".step-dot").forEach((el) => {
+        const sIdx = order.indexOf(el.dataset.step);
+        el.classList.toggle("done", sIdx < idx);
+        el.classList.toggle("active", sIdx === idx);
+    });
+}
+
+function resetFileSelection() {
+    fileInput.value = "";
+    selectedFileInfo.hidden = true;
+    uploadButton.hidden = true;
+    uploadButton.disabled = true;
+    uploadButton.querySelector(".btn-spinner").hidden = true;
+    uploadButton.querySelector(".btn-text").textContent = "Upload & Process PDF";
+    uploadStatus.hidden = true;
+    uploadStatus.textContent = "";
+}
+
+function handleSelectedFile(file) {
+    if (!file) { resetFileSelection(); return; }
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+        uploadStatus.hidden = false;
+        uploadStatus.className = "upload-status status-error";
+        uploadStatus.textContent = "Only PDF files are allowed.";
+        return;
+    }
+    if (file.size > MAX_PDF_BYTES) {
+        uploadStatus.hidden = false;
+        uploadStatus.className = "upload-status status-error";
+        uploadStatus.textContent = "PDF exceeds the 10 MB size limit.";
+        return;
+    }
+    uploadForm.hidden = false;
+    toggleUploadBtn.setAttribute("aria-expanded", "true");
+    uploadStatus.hidden = true;
+    selectedFileName.textContent = file.name;
+    selectedFileSize.textContent = formatBytes(file.size);
+    selectedFileInfo.hidden = false;
+    uploadButton.hidden = false;
+    uploadButton.disabled = false;
+}
+
+fileInput.addEventListener("change", () => handleSelectedFile(fileInput.files[0]));
+clearSelectedFileBtn.addEventListener("click", resetFileSelection);
+dropzone.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); }
+});
+
+["dragenter", "dragover"].forEach((evt) => {
+    dropzone.addEventListener(evt, (e) => { e.preventDefault(); dropzone.classList.add("drag-over"); });
+    sidebar.addEventListener(evt, (e) => { e.preventDefault(); sidebarDropOverlay.hidden = false; });
+});
+["dragleave", "drop"].forEach((evt) => {
+    dropzone.addEventListener(evt, (e) => { e.preventDefault(); dropzone.classList.remove("drag-over"); });
+    sidebar.addEventListener(evt, (e) => {
+        if (evt === "drop" || !sidebar.contains(e.relatedTarget)) sidebarDropOverlay.hidden = true;
+    });
+});
+[dropzone, sidebar].forEach((target) => {
+    target.addEventListener("drop", (e) => {
+        const files = e.dataTransfer?.files;
+        if (!files || !files.length) return;
+        const dt = new DataTransfer();
+        dt.items.add(files[0]);
+        fileInput.files = dt.files;
+        handleSelectedFile(files[0]);
+    });
+});
+
+cancelUploadBtn.addEventListener("click", () => {
+    if (activeUploadXhr) {
+        activeUploadXhr.abort();
+        activeUploadXhr = null;
+    }
+});
+
+uploadForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const file = fileInput.files[0];
+    if (!file) return;
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    uploadButton.disabled = true;
+    uploadButton.querySelector(".btn-spinner").hidden = false;
+    uploadButton.querySelector(".btn-text").textContent = "Processing...";
+    uploadProgressWrap.hidden = false;
+    uploadProgressBar.classList.remove("indeterminate");
+    uploadProgressBar.style.width = "0%";
+    uploadProgressLabel.textContent = "Uploading PDF...";
+    setUploadStep("upload");
+    uploadStatus.hidden = true;
+
+    const xhr = new XMLHttpRequest();
+    activeUploadXhr = xhr;
+    xhr.open("POST", "/upload");
+
+    xhr.upload.addEventListener("progress", (ev) => {
+        if (ev.lengthComputable) {
+            const pct = Math.round((ev.loaded / ev.total) * 100);
+            uploadProgressBar.style.width = `${pct}%`;
+            if (pct >= 100) {
+                uploadProgressBar.classList.add("indeterminate");
+                uploadProgressLabel.textContent = "Extracting text & OCR...";
+                setUploadStep("extract");
+                setTimeout(() => {
+                    if (activeUploadXhr === xhr) {
+                        uploadProgressLabel.textContent = "Indexing chunks...";
+                        setUploadStep("index");
+                    }
+                }, 1200);
+            } else {
+                uploadProgressLabel.textContent = `Uploading (${pct}%)`;
+            }
+        }
+    });
+
+    xhr.onload = async () => {
+        activeUploadXhr = null;
+        uploadProgressWrap.hidden = true;
+        uploadProgressBar.classList.remove("indeterminate");
+
+        let result = {};
+        try { result = JSON.parse(xhr.responseText || "{}"); } catch {}
+
+        if (xhr.status < 200 || xhr.status >= 300) {
+            uploadButton.disabled = false;
+            uploadButton.querySelector(".btn-spinner").hidden = true;
+            uploadButton.querySelector(".btn-text").textContent = "Retry Upload";
+            uploadStatus.hidden = false;
+            uploadStatus.className = "upload-status status-error";
+            uploadStatus.textContent = result.error || `Upload failed (${xhr.status}).`;
+            return;
+        }
+
+        setUploadStep("ready");
+        resetFileSelection();
+        uploadForm.hidden = true;
+        toggleUploadBtn.setAttribute("aria-expanded", "false");
+        showToast("PDF indexed and selected");
+        await loadDocuments(result.document_id);
+        if (chatHistory.length === 0) renderEmptyChat();
+        questionInput.focus();
+    };
+
+    const failUpload = (msg) => {
+        activeUploadXhr = null;
+        uploadProgressWrap.hidden = true;
+        uploadProgressBar.classList.remove("indeterminate");
+        uploadButton.disabled = false;
+        uploadButton.querySelector(".btn-spinner").hidden = true;
+        uploadButton.querySelector(".btn-text").textContent = "Retry Upload";
+        uploadStatus.hidden = false;
+        uploadStatus.className = "upload-status status-error";
+        uploadStatus.textContent = msg;
+    };
+
+    xhr.onerror = () => failUpload("Network error while uploading PDF.");
+    xhr.onabort = () => failUpload("Upload cancelled.");
+    xhr.send(formData);
+});
+
+// ============================================================================
+// Document Library (Thumbnails, Selection, Overflow Menu)
+// ============================================================================
+
+function openDocOverflowMenu(doc, triggerBtn) {
+    const existing = $("dynamic-overflow-menu");
+    if (existing) closeLayer(existing);
+
+    const menu = document.createElement("div");
+    menu.id = "dynamic-overflow-menu";
+    menu.classList.add("menu-panel");
+    menu.setAttribute("role", "menu");
+    const rect = triggerBtn.getBoundingClientRect();
+    menu.style.position = "fixed";
+    menu.style.top = `${rect.bottom + 4}px`;
+    menu.style.left = `${Math.min(rect.left, window.innerWidth - 200)}px`;
+    menu.style.right = "auto";
+
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.classList.add("menu-item");
+    renameBtn.setAttribute("role", "menuitem");
+    renameBtn.textContent = "Rename";
+    renameBtn.addEventListener("click", () => {
+        closeLayer(menu);
+        openRenameDialog("Rename document", getDocDisplayName(doc), (newName) => {
+            renamedDocs[doc.document_id] = newName;
+            localStorage.setItem("talktopdf-doc-names", JSON.stringify(renamedDocs));
+            renderDocumentList();
+        }, triggerBtn);
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.classList.add("menu-item", "menu-item-danger");
+    delBtn.setAttribute("role", "menuitem");
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => {
+        closeLayer(menu);
+        openConfirm(`Delete "${getDocDisplayName(doc)}" and its indexed vectors?`, () => {
+            deleteDocumentById(doc.document_id);
+        }, triggerBtn);
+    });
+
+    menu.appendChild(renameBtn);
+    menu.appendChild(delBtn);
+    document.body.appendChild(menu);
+    openLayer(menu, { trigger: triggerBtn, isModal: false, onClose: () => menu.remove() });
+}
 
 function renderDocumentList() {
     if (!documents.length) {
-        documentList.innerHTML = '<p class="library-empty">No PDFs uploaded yet.</p>';
+        libraryMetaRow.hidden = true;
+        documentList.innerHTML = '<div class="library-empty">No PDFs yet — click "+ Add PDF" above or drop a file here.</div>';
         updateChatAvailability();
         return;
     }
 
+    libraryMetaRow.hidden = false;
+    selectedCountBadge.textContent = `${selectedDocumentIds.size} of ${documents.length} selected`;
+    librarySelectToggle.textContent = selectedDocumentIds.size === documents.length ? "Select none" : "Select all";
+
     documentList.innerHTML = "";
     documents.forEach((doc) => {
         const isSelected = selectedDocumentIds.has(doc.document_id);
+        const name = getDocDisplayName(doc);
 
         const item = document.createElement("div");
         item.classList.add("doc-item");
@@ -173,383 +1147,881 @@ function renderDocumentList() {
         checkbox.type = "checkbox";
         checkbox.classList.add("doc-checkbox");
         checkbox.checked = isSelected;
-        checkbox.setAttribute("aria-label", `Select ${doc.filename}`);
+        checkbox.setAttribute("aria-label", `Select ${name}`);
+
+        const thumb = document.createElement("img");
+        thumb.classList.add("doc-thumb");
+        thumb.loading = "lazy";
+        thumb.alt = "";
+        thumb.src = `/documents/${encodeURIComponent(doc.document_id)}/page/1?dpi=60`;
+        thumb.addEventListener("error", () => {
+            const fallback = document.createElement("span");
+            fallback.classList.add("doc-thumb-fallback");
+            fallback.setAttribute("aria-hidden", "true");
+            fallback.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+            thumb.replaceWith(fallback);
+        });
 
         const info = document.createElement("div");
         info.classList.add("doc-info");
 
         const nameEl = document.createElement("div");
         nameEl.classList.add("doc-name");
-        nameEl.textContent = doc.filename;
-        nameEl.title = doc.filename;
+        nameEl.textContent = middleEllipsis(name, 26);
+        nameEl.title = name;
 
+        const dateStr = formatRelativeTime(doc.uploaded_at);
         const metaEl = document.createElement("div");
-        metaEl.classList.add("doc-meta");
-        metaEl.textContent = `${doc.page_count} page${doc.page_count === 1 ? "" : "s"} · ${doc.chunk_count} chunks`;
+        metaEl.classList.add("doc-meta-line");
+        metaEl.innerHTML = `<span class="status-dot-sm" title="Indexed"></span><span>${doc.page_count}p${dateStr ? ` · ${dateStr}` : ""}</span>`;
 
         info.appendChild(nameEl);
         info.appendChild(metaEl);
 
         const toggleSelection = () => {
-            if (selectedDocumentIds.has(doc.document_id)) {
-                selectedDocumentIds.delete(doc.document_id);
-            } else {
-                selectedDocumentIds.add(doc.document_id);
-            }
+            if (selectedDocumentIds.has(doc.document_id)) selectedDocumentIds.delete(doc.document_id);
+            else selectedDocumentIds.add(doc.document_id);
+            saveSelectedDocsToStorage();
             renderDocumentList();
         };
 
         checkbox.addEventListener("change", toggleSelection);
         info.addEventListener("click", toggleSelection);
 
-        const deleteBtn = document.createElement("button");
-        deleteBtn.type = "button";
-        deleteBtn.classList.add("doc-delete-btn");
-        deleteBtn.textContent = "×";
-        deleteBtn.title = `Delete ${doc.filename}`;
-        deleteBtn.setAttribute("aria-label", `Delete ${doc.filename}`);
-        deleteBtn.addEventListener("click", async (event) => {
-            event.stopPropagation();
-            await deleteDocumentById(doc.document_id);
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.classList.add("overflow-btn");
+        moreBtn.setAttribute("aria-label", `Actions for ${name}`);
+        moreBtn.setAttribute("aria-haspopup", "menu");
+        moreBtn.title = "More options";
+        moreBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+        moreBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openDocOverflowMenu(doc, moreBtn);
         });
 
         item.appendChild(checkbox);
+        item.appendChild(thumb);
         item.appendChild(info);
-        item.appendChild(deleteBtn);
+        item.appendChild(moreBtn);
         documentList.appendChild(item);
     });
 
     updateChatAvailability();
 }
 
+librarySelectToggle.addEventListener("click", () => {
+    if (selectedDocumentIds.size === documents.length) selectedDocumentIds.clear();
+    else documents.forEach((d) => selectedDocumentIds.add(d.document_id));
+    saveSelectedDocsToStorage();
+    renderDocumentList();
+});
+
 async function loadDocuments(selectId = null) {
+    documentList.innerHTML = '<div class="skeleton-row"></div><div class="skeleton-row"></div>';
     try {
-        const response = await fetch("/documents");
-        if (!response.ok) return;
-        const data = await response.json();
+        const resp = await fetch("/documents");
+        if (!resp.ok) throw new Error();
+        const data = await resp.json();
         documents = data.documents || [];
 
-        // Drop any selected IDs that no longer exist
         const validIds = new Set(documents.map((d) => d.document_id));
         selectedDocumentIds = new Set([...selectedDocumentIds].filter((id) => validIds.has(id)));
-
-        if (selectId && validIds.has(selectId)) {
-            selectedDocumentIds.add(selectId);
+        if (selectId && validIds.has(selectId)) selectedDocumentIds.add(selectId);
+        else if (selectedDocumentIds.size === 0 && documents.length > 0 && !activeConversationId) {
+            selectedDocumentIds.add(documents[0].document_id);
         }
-
+        saveSelectedDocsToStorage();
         renderDocumentList();
-    } catch (error) {
-        console.error("Failed to load documents:", error);
+    } catch {
+        documentList.innerHTML = "";
+        const err = document.createElement("div");
+        err.classList.add("state-error-box");
+        err.innerHTML = '<span>Failed to load library.</span><button type="button" class="secondary-button">Retry</button>';
+        err.querySelector("button").addEventListener("click", () => loadDocuments(selectId));
+        documentList.appendChild(err);
+        updateChatAvailability();
     }
 }
 
 async function deleteDocumentById(documentId) {
     try {
-        const response = await fetch(`/documents/${encodeURIComponent(documentId)}`, {
-            method: "DELETE",
-        });
-        if (!response.ok) return;
-
+        const resp = await fetch(`/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
+        if (!resp.ok) throw new Error();
         selectedDocumentIds.delete(documentId);
+        saveSelectedDocsToStorage();
         await loadDocuments();
-        if (selectedDocumentIds.size === 0) {
-            chatHistory = [];
-            renderEmptyChat();
-        }
-    } catch (error) {
-        console.error("Failed to delete document:", error);
+        if (selectedDocumentIds.size === 0) insightsBanner.hidden = true;
+        showToast("Document deleted");
+    } catch {
+        showToast("Failed to delete document.", { type: "error" });
     }
 }
 
-// -------------------------
-// Drag & Drop + File Input
-// -------------------------
+// ============================================================================
+// Chats List (Pinned, Grouped, Search, Overflow Menu, Undo Delete)
+// ============================================================================
 
-function handleSelectedFile(file) {
-    if (!file) {
-        selectedFileInfo.hidden = true;
-        uploadButton.disabled = true;
-        return;
-    }
+function openChatOverflowMenu(conv, triggerBtn) {
+    const existing = $("dynamic-overflow-menu");
+    if (existing) closeLayer(existing);
 
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
-        setUploadStatus("Only PDF files are allowed.", "status-error");
-        selectedFileInfo.hidden = true;
-        uploadButton.disabled = true;
-        fileInput.value = "";
-        return;
-    }
+    const menu = document.createElement("div");
+    menu.id = "dynamic-overflow-menu";
+    menu.classList.add("menu-panel");
+    menu.setAttribute("role", "menu");
+    const rect = triggerBtn.getBoundingClientRect();
+    menu.style.position = "fixed";
+    menu.style.top = `${rect.bottom + 4}px`;
+    menu.style.left = `${Math.min(rect.left, window.innerWidth - 200)}px`;
+    menu.style.right = "auto";
 
-    if (file.size > MAX_PDF_BYTES) {
-        setUploadStatus("PDF exceeds the 10 MB size limit.", "status-error");
-        selectedFileInfo.hidden = true;
-        uploadButton.disabled = true;
-        fileInput.value = "";
-        return;
-    }
+    const isPinned = pinnedChatIds.has(conv.id);
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.classList.add("menu-item");
+    pinBtn.setAttribute("role", "menuitem");
+    pinBtn.textContent = isPinned ? "Unpin" : "Pin to top";
+    pinBtn.addEventListener("click", () => {
+        closeLayer(menu);
+        if (isPinned) pinnedChatIds.delete(conv.id);
+        else pinnedChatIds.add(conv.id);
+        localStorage.setItem("talktopdf-pinned-chats", JSON.stringify([...pinnedChatIds]));
+        renderConversationList();
+    });
 
-    setUploadStatus("", null);
-    selectedFileName.textContent = file.name;
-    selectedFileSize.textContent = formatBytes(file.size);
-    selectedFileInfo.hidden = false;
-    uploadButton.disabled = false;
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.classList.add("menu-item");
+    renameBtn.setAttribute("role", "menuitem");
+    renameBtn.textContent = "Rename";
+    renameBtn.addEventListener("click", () => {
+        closeLayer(menu);
+        openRenameDialog("Rename chat", renamedChats[conv.id] || conv.title || "", (val) => {
+            renamedChats[conv.id] = val;
+            localStorage.setItem("talktopdf-chat-names", JSON.stringify(renamedChats));
+            renderConversationList();
+        }, triggerBtn);
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.classList.add("menu-item", "menu-item-danger");
+    delBtn.setAttribute("role", "menuitem");
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => {
+        closeLayer(menu);
+        scheduleDeleteConversation(conv);
+    });
+
+    menu.appendChild(pinBtn);
+    menu.appendChild(renameBtn);
+    menu.appendChild(delBtn);
+    document.body.appendChild(menu);
+    openLayer(menu, { trigger: triggerBtn, isModal: false, onClose: () => menu.remove() });
 }
 
-fileInput.addEventListener("change", () => {
-    handleSelectedFile(fileInput.files[0]);
-});
+function renderConversationList() {
+    chatSearchWrap.hidden = conversations.length <= 8;
+    const q = chatSearchQuery.trim().toLowerCase();
+    const filtered = q
+        ? conversations.filter((c) => (renamedChats[c.id] || c.title || "").toLowerCase().includes(q))
+        : conversations;
 
-["dragenter", "dragover"].forEach((evt) => {
-    dropzone.addEventListener(evt, (event) => {
-        event.preventDefault();
-        dropzone.classList.add("drag-over");
-    });
-});
-
-["dragleave", "drop"].forEach((evt) => {
-    dropzone.addEventListener(evt, (event) => {
-        event.preventDefault();
-        dropzone.classList.remove("drag-over");
-    });
-});
-
-dropzone.addEventListener("drop", (event) => {
-    const files = event.dataTransfer?.files;
-    if (!files || files.length === 0) return;
-
-    const dt = new DataTransfer();
-    dt.items.add(files[0]);
-    fileInput.files = dt.files;
-    handleSelectedFile(files[0]);
-});
-
-// -------------------------
-// PDF Upload
-// -------------------------
-
-uploadForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-
-    const file = fileInput.files[0];
-    if (!file) {
-        setUploadStatus("Please select a PDF first.", "status-error");
+    if (!filtered.length) {
+        conversationList.innerHTML = `<div class="library-empty">${q ? "No matching chats." : "No saved chats yet."}</div>`;
         return;
     }
 
-    setUploadStatus("Uploading and processing PDF...", "status-processing");
+    conversationList.innerHTML = "";
+    const groups = { Pinned: [], Today: [], Yesterday: [], Earlier: [] };
+    filtered.forEach((conv) => {
+        if (pinnedChatIds.has(conv.id)) groups.Pinned.push(conv);
+        else groups[getDateGroup(conv.updated_at)].push(conv);
+    });
 
-    const formData = new FormData();
-    formData.append("file", file);
+    ["Pinned", "Today", "Yesterday", "Earlier"].forEach((groupName) => {
+        const items = groups[groupName];
+        if (!items.length) return;
+        const label = document.createElement("div");
+        label.classList.add("conv-group-label");
+        label.textContent = groupName;
+        conversationList.appendChild(label);
 
-    try {
-        uploadButton.disabled = true;
-        uploadButton.textContent = "Processing...";
+        items.forEach((conv) => {
+            const title = renamedChats[conv.id] || conv.title || "Untitled chat";
+            const item = document.createElement("div");
+            item.classList.add("conv-item");
+            if (conv.id === activeConversationId) item.classList.add("active");
 
-        const response = await fetch("/upload", {
-            method: "POST",
-            body: formData,
+            const textCol = document.createElement("div");
+            textCol.classList.add("conv-text-col");
+            const titleEl = document.createElement("div");
+            titleEl.classList.add("conv-title");
+            titleEl.textContent = title;
+            titleEl.title = title;
+            const subEl = document.createElement("div");
+            subEl.classList.add("conv-sub");
+            subEl.textContent = formatRelativeTime(conv.updated_at);
+            textCol.appendChild(titleEl);
+            textCol.appendChild(subEl);
+
+            const moreBtn = document.createElement("button");
+            moreBtn.type = "button";
+            moreBtn.classList.add("overflow-btn");
+            moreBtn.setAttribute("aria-label", `Actions for chat ${title}`);
+            moreBtn.setAttribute("aria-haspopup", "menu");
+            moreBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+            moreBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                openChatOverflowMenu(conv, moreBtn);
+            });
+
+            item.addEventListener("click", () => loadConversationById(conv.id));
+            item.appendChild(textCol);
+            item.appendChild(moreBtn);
+            conversationList.appendChild(item);
         });
+    });
+}
 
-        let result = {};
-        try {
-            result = await response.json();
-        } catch {
-            // Non-JSON response fallback
+chatSearchInput?.addEventListener("input", () => {
+    chatSearchQuery = chatSearchInput.value;
+    renderConversationList();
+});
+
+async function loadConversations() {
+    conversationList.innerHTML = '<div class="skeleton-row"></div><div class="skeleton-row"></div>';
+    try {
+        const resp = await fetch("/conversations");
+        if (!resp.ok) throw new Error();
+        const data = await resp.json();
+        conversations = (data.conversations || []).filter((c) => !pendingDeleteTimers.has(c.id));
+        renderConversationList();
+    } catch {
+        conversationList.innerHTML = "";
+        const err = document.createElement("div");
+        err.classList.add("state-error-box");
+        err.innerHTML = '<span>Unable to load chats.</span><button type="button" class="secondary-button">Retry</button>';
+        err.querySelector("button").addEventListener("click", loadConversations);
+        conversationList.appendChild(err);
+    }
+}
+
+async function loadConversationById(convId) {
+    try {
+        const resp = await fetch(`/conversations/${encodeURIComponent(convId)}`);
+        if (!resp.ok) throw new Error();
+        const data = await resp.json();
+        const msgs = data.messages || [];
+
+        activeConversationId = convId;
+        chatHistory = [];
+        conversationLog = [];
+        chatMessages.innerHTML = "";
+
+        // Infer document context from sources if available
+        let inferredDocId = null;
+        let inferredDocName = null;
+        for (const m of msgs) {
+            if (Array.isArray(m.sources)) {
+                for (const s of m.sources) {
+                    if (s.document_id) inferredDocId = s.document_id;
+                    if (s.filename) inferredDocName = s.filename;
+                    if (inferredDocId) break;
+                }
+            }
+            if (inferredDocId) break;
+        }
+        activeConversationDocName = inferredDocName;
+
+        if (inferredDocId && documents.some((d) => d.document_id === inferredDocId)) {
+            selectedDocumentIds.add(inferredDocId);
+            saveSelectedDocsToStorage();
+            renderDocumentList();
+        } else {
+            updateChatAvailability();
         }
 
-        if (!response.ok) {
-            setUploadStatus(result.error || `Upload failed (${response.status}).`, "status-error");
+        if (!msgs.length) {
+            renderEmptyChat();
+        } else {
+            let pendingQ = "";
+            msgs.forEach((m) => {
+                if (m.role === "user") {
+                    addMessage(m.content, "user-message");
+                    chatHistory.push({ role: "user", content: m.content });
+                    pendingQ = m.content;
+                } else {
+                    const aiMsg = addMessage("", "ai-message");
+                    const srcs = m.sources || [];
+                    aiMsg.innerHTML = renderMarkdownSafe(m.content || "", srcs);
+                    const wrapper = aiMsg.closest(".message-wrapper");
+                    attachAnswerControls(wrapper, m.content || "", m.groundedness || null, pendingQ, srcs);
+                    if (srcs.length) addSources(wrapper, srcs);
+                    chatHistory.push({ role: "assistant", content: m.content });
+                    conversationLog.push({ question: pendingQ, answer: m.content, sources: srcs });
+                }
+            });
+            exportMenuBtn.disabled = conversationLog.length === 0;
+        }
+
+        renderConversationList();
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+        if (window.innerWidth <= 900) setSidebarCollapsed(true);
+    } catch {
+        showToast("Could not load conversation.", { type: "error" });
+    }
+}
+
+function scheduleDeleteConversation(conv) {
+    const convId = conv.id;
+    const backup = [...conversations];
+    conversations = conversations.filter((c) => c.id !== convId);
+    if (activeConversationId === convId) startNewChat();
+    else renderConversationList();
+
+    const timer = setTimeout(async () => {
+        pendingDeleteTimers.delete(convId);
+        try {
+            await fetch(`/conversations/${encodeURIComponent(convId)}`, { method: "DELETE" });
+        } catch {
+            showToast("Failed to delete chat on server.", { type: "error" });
+        }
+    }, 4500);
+
+    pendingDeleteTimers.set(convId, timer);
+    showToast("Chat deleted", {
+        actionLabel: "Undo",
+        duration: 4500,
+        onAction: () => {
+            clearTimeout(timer);
+            pendingDeleteTimers.delete(convId);
+            conversations = backup;
+            renderConversationList();
+        },
+    });
+}
+
+function startNewChat() {
+    questionInput.value = "";
+    autoResizeTextarea();
+    activeConversationId = null;
+    activeConversationDocName = null;
+    chatHistory = [];
+    conversationLog = [];
+    exportMenuBtn.disabled = true;
+    renderEmptyChat();
+    renderConversationList();
+    updateChatAvailability();
+}
+
+newChatBtn.addEventListener("click", () => {
+    startNewChat();
+    if (window.innerWidth <= 900) setSidebarCollapsed(true);
+    questionInput.focus();
+});
+
+// ============================================================================
+// Source Viewer (Single Right-Hand Side Panel / Mobile Bottom Sheet)
+// ============================================================================
+
+function openSourceViewer(sourcesList, startIndex = 0, initialTab = "page", triggerEl = null) {
+    if (!sourcesList || !sourcesList.length) return;
+    viewerSources = sourcesList;
+    viewerSourceIndex = Math.max(0, Math.min(startIndex, sourcesList.length - 1));
+    viewerReturnFocusEl = triggerEl || document.activeElement;
+    sourceViewer.hidden = false;
+    switchViewerTab(initialTab);
+    renderViewerContent();
+    closeViewerBtn.focus();
+}
+
+function closeSourceViewer() {
+    sourceViewer.hidden = true;
+    if (viewerReturnFocusEl && document.contains(viewerReturnFocusEl)) {
+        viewerReturnFocusEl.focus();
+    }
+    viewerReturnFocusEl = null;
+}
+
+function switchViewerTab(tab) {
+    const isPage = tab === "page";
+    viewerTabPage.classList.toggle("active", isPage);
+    viewerTabPage.setAttribute("aria-selected", String(isPage));
+    viewerTabPassage.classList.toggle("active", !isPage);
+    viewerTabPassage.setAttribute("aria-selected", String(!isPage));
+    viewerPagePane.hidden = !isPage;
+    viewerPassagePane.hidden = isPage;
+}
+
+function renderViewerContent() {
+    const src = viewerSources[viewerSourceIndex];
+    if (!src) return;
+    viewerDocId = src.document_id || [...selectedDocumentIds][0] || null;
+    viewerPage = src.page_number || 1;
+    const docObj = documents.find((d) => d.document_id === viewerDocId);
+    const totalPages = docObj?.page_count;
+
+    viewerDocTitle.textContent = src.filename || (docObj ? getDocDisplayName(docObj) : "Source");
+    viewerPageIndicator.textContent = totalPages ? `p. ${viewerPage} of ${totalPages}` : `p. ${viewerPage}`;
+    viewerPassageText.textContent = src.snippet || "No passage snippet available.";
+
+    viewerPrevBtn.disabled = viewerSourceIndex <= 0 && viewerPage <= 1;
+    viewerNextBtn.disabled = viewerSourceIndex >= viewerSources.length - 1 && (!totalPages || viewerPage >= totalPages);
+
+    if (viewerDocId) {
+        const nextUrl = `/documents/${encodeURIComponent(viewerDocId)}/page/${viewerPage}`;
+        viewerPageImg.hidden = false;
+        if (viewerPageImg.getAttribute("src") === nextUrl && viewerPageImg.complete && viewerPageImg.naturalWidth > 0) {
+            viewerImgSkeleton.hidden = true;
             return;
         }
+        viewerImgSkeleton.hidden = false;
+        viewerPageImg.style.opacity = "0";
+        viewerPageImg.onload = () => {
+            viewerImgSkeleton.hidden = true;
+            viewerPageImg.style.opacity = "1";
+        };
+        viewerPageImg.onerror = () => {
+            viewerImgSkeleton.hidden = true;
+            viewerPageImg.hidden = true;
+            showToast("Unable to load PDF page preview.", { type: "error" });
+        };
+        viewerPageImg.src = nextUrl;
+    }
+}
 
-        fileInput.value = "";
-        selectedFileInfo.hidden = true;
-        setUploadStatus("PDF ready! You can ask questions now.", "status-success");
-
-        await loadDocuments(result.document_id);
-        if (chatHistory.length === 0) {
-            renderEmptyChat();
-        }
-        questionInput.focus();
-    } catch (error) {
-        setUploadStatus("Network error while uploading the PDF.", "status-error");
-        console.error(error);
-    } finally {
-        uploadButton.disabled = !fileInput.files[0];
-        uploadButton.textContent = "Upload & Process PDF";
+closeViewerBtn.addEventListener("click", closeSourceViewer);
+viewerTabPage.addEventListener("click", () => switchViewerTab("page"));
+viewerTabPassage.addEventListener("click", () => switchViewerTab("passage"));
+viewerPrevBtn.addEventListener("click", () => {
+    if (viewerSourceIndex > 0) {
+        viewerSourceIndex--;
+        renderViewerContent();
+    } else if (viewerPage > 1 && viewerDocId) {
+        viewerPage--;
+        viewerSources[viewerSourceIndex] = { ...viewerSources[viewerSourceIndex], page_number: viewerPage };
+        renderViewerContent();
+    }
+});
+viewerNextBtn.addEventListener("click", () => {
+    if (viewerSourceIndex < viewerSources.length - 1) {
+        viewerSourceIndex++;
+        renderViewerContent();
+    } else if (viewerDocId) {
+        viewerPage++;
+        viewerSources[viewerSourceIndex] = { ...viewerSources[viewerSourceIndex], page_number: viewerPage };
+        renderViewerContent();
     }
 });
 
-// -------------------------
-// Chat, Streaming & Sources
-// -------------------------
+document.querySelectorAll(".zoom-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        viewerZoom = btn.dataset.zoom;
+        document.querySelectorAll(".zoom-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        viewerPageImg.className = "viewer-page-img" + (viewerZoom === "100" ? " zoom-100" : viewerZoom === "150" ? " zoom-150" : "");
+    });
+});
+
+viewerCopyQuote.addEventListener("click", async () => {
+    try {
+        await navigator.clipboard.writeText(viewerPassageText.textContent || "");
+        showToast("Quote copied");
+    } catch {
+        showToast("Copy failed", { type: "error" });
+    }
+});
+
+viewerAskPassage.addEventListener("click", () => {
+    const quote = (viewerPassageText.textContent || "").slice(0, 160);
+    questionInput.value = `Explain this passage from page ${viewerPage}: "${quote}"`;
+    autoResizeTextarea();
+    updateSendButtonState();
+    questionInput.focus();
+});
+
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !sourceViewer.hidden && layerStack.length === 0) {
+        event.preventDefault();
+        closeSourceViewer();
+    }
+});
+
+// ============================================================================
+// Chat Messages, Grounding Popover, Collapsible Sources & rAF Streaming
+// ============================================================================
+
+function isNearBottom() {
+    return chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < 90;
+}
+
+function scrollToBottomIfFollowing() {
+    if (isNearBottom()) {
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+        jumpToLatestBtn.hidden = true;
+    }
+}
+
+chatMessages.addEventListener("scroll", () => {
+    jumpToLatestBtn.hidden = isNearBottom();
+});
+
+jumpToLatestBtn.addEventListener("click", () => {
+    chatMessages.scrollTo({ top: chatMessages.scrollHeight, behavior: "smooth" });
+    jumpToLatestBtn.hidden = true;
+});
 
 function addMessage(text, className) {
-    const currentEmptyChat = document.getElementById("empty-chat");
-    if (currentEmptyChat) {
-        currentEmptyChat.remove();
-    }
-
+    $("empty-chat")?.remove();
     const wrapper = document.createElement("div");
     wrapper.classList.add("message-wrapper");
-
-    const metaRow = document.createElement("div");
-    metaRow.classList.add("message-meta-row");
-
-    const label = document.createElement("div");
-    label.classList.add("message-label");
-
     const message = document.createElement("div");
     message.classList.add("message", ...className.split(" "));
 
     if (className === "user-message") {
         wrapper.classList.add("user");
-        label.textContent = "You";
         message.textContent = text;
+        wrapper.appendChild(message);
     } else {
         wrapper.classList.add("ai");
-        label.textContent = "TalktoPdfGPT";
-        message.textContent = text;
+        const aiRow = document.createElement("div");
+        aiRow.classList.add("ai-row");
+
+        const avatar = document.createElement("div");
+        avatar.classList.add("ai-avatar");
+        avatar.setAttribute("aria-hidden", "true");
+        avatar.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+
+        const contentCol = document.createElement("div");
+        contentCol.classList.add("ai-content-col");
+
+        if (className.includes("loading-message")) {
+            const docCount = selectedDocumentIds.size;
+            const pages = documents.filter((d) => selectedDocumentIds.has(d.document_id)).reduce((s, d) => s + (d.page_count || 0), 0);
+            message.innerHTML = `<div class="stream-stage-skeleton"><span class="stream-stage-label">Searching ${pages || ""} pages...</span><div class="skeleton-row"></div></div>`;
+        } else {
+            message.textContent = text;
+        }
+
+        contentCol.appendChild(message);
+        aiRow.appendChild(avatar);
+        aiRow.appendChild(contentCol);
+        wrapper.appendChild(aiRow);
     }
 
-    metaRow.appendChild(label);
-    wrapper.appendChild(metaRow);
-    wrapper.appendChild(message);
     chatMessages.appendChild(wrapper);
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-
+    scrollToBottomIfFollowing();
     return message;
 }
 
-function attachCopyButton(wrapper, rawText) {
-    const metaRow = wrapper.querySelector(".message-meta-row");
-    if (!metaRow || metaRow.querySelector(".copy-button")) return;
+function attachAnswerControls(wrapper, rawText, groundedness, originalQuestion = "", sources = []) {
+    const targetCol = wrapper.querySelector(".ai-content-col") || wrapper;
+    const actionsBar = document.createElement("div");
+    actionsBar.classList.add("message-actions-bar");
 
+    const iconsGroup = document.createElement("div");
+    iconsGroup.classList.add("action-icons-group");
+
+    // Copy (icon button like ChatGPT)
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
-    copyBtn.classList.add("copy-button");
-    copyBtn.textContent = "Copy";
-
+    copyBtn.classList.add("msg-action-btn");
+    copyBtn.title = "Copy";
+    copyBtn.setAttribute("aria-label", "Copy answer");
+    const copySvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    const checkSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>`;
+    copyBtn.innerHTML = copySvg;
     copyBtn.addEventListener("click", async () => {
         try {
             await navigator.clipboard.writeText(rawText);
-            copyBtn.textContent = "Copied!";
-            setTimeout(() => {
-                copyBtn.textContent = "Copy";
-            }, 1500);
+            copyBtn.innerHTML = checkSvg;
+            copyBtn.title = "Copied";
+            setTimeout(() => { copyBtn.innerHTML = copySvg; copyBtn.title = "Copy"; }, 1500);
         } catch {
-            copyBtn.textContent = "Failed";
+            showToast("Copy failed", { type: "error" });
         }
     });
+    iconsGroup.appendChild(copyBtn);
 
-    metaRow.appendChild(copyBtn);
+    // Listen
+    if ("speechSynthesis" in window) {
+        const listenBtn = document.createElement("button");
+        listenBtn.type = "button";
+        listenBtn.classList.add("msg-action-btn");
+        listenBtn.title = "Read aloud";
+        listenBtn.setAttribute("aria-label", "Read answer aloud");
+        const volSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>`;
+        const stopSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+        listenBtn.innerHTML = volSvg;
+        listenBtn.addEventListener("click", () => {
+            if (window.speechSynthesis.speaking) {
+                window.speechSynthesis.cancel();
+                listenBtn.innerHTML = volSvg;
+                listenBtn.title = "Read aloud";
+                return;
+            }
+            const clean = rawText.replace(/\[[^\]]+\]/g, "").replace(/[*`#|]/g, "");
+            const utter = new SpeechSynthesisUtterance(clean);
+            utter.onend = () => { listenBtn.innerHTML = volSvg; listenBtn.title = "Read aloud"; };
+            listenBtn.innerHTML = stopSvg;
+            listenBtn.title = "Stop reading";
+            window.speechSynthesis.speak(utter);
+        });
+        iconsGroup.appendChild(listenBtn);
+    }
+
+    // Regenerate
+    if (originalQuestion) {
+        const regenBtn = document.createElement("button");
+        regenBtn.type = "button";
+        regenBtn.classList.add("msg-action-btn");
+        regenBtn.title = "Regenerate";
+        regenBtn.setAttribute("aria-label", "Regenerate answer");
+        regenBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
+        regenBtn.addEventListener("click", () => {
+            if (!currentStreamController) submitQuestion(originalQuestion);
+        });
+        iconsGroup.appendChild(regenBtn);
+    }
+
+    // Local Thumbs Up / Down
+    ["up", "down"].forEach((dir) => {
+        const fbBtn = document.createElement("button");
+        fbBtn.type = "button";
+        fbBtn.classList.add("msg-action-btn");
+        fbBtn.setAttribute("aria-label", dir === "up" ? "Helpful answer" : "Needs improvement");
+        fbBtn.title = dir === "up" ? "Helpful" : "Needs improvement";
+        fbBtn.textContent = dir === "up" ? "👍" : "👎";
+        fbBtn.addEventListener("click", () => {
+            fbBtn.classList.toggle("is-active");
+            showToast("Feedback saved locally");
+        });
+        iconsGroup.appendChild(fbBtn);
+    });
+
+    actionsBar.appendChild(iconsGroup);
+
+    // Accessible Grounding Chip + Popover
+    if (groundedness && groundedness.level) {
+        const lvl = groundedness.level.toLowerCase();
+        const iconChar = lvl === "high" ? "✓" : lvl === "medium" ? "◐" : "!";
+        const anchor = document.createElement("div");
+        anchor.classList.add("popover-anchor");
+
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.classList.add("grounding-chip", `level-${lvl}`);
+        chip.setAttribute("aria-haspopup", "true");
+        chip.setAttribute("aria-expanded", "false");
+        chip.innerHTML = `<span aria-hidden="true">${iconChar}</span><span>Grounding: ${groundedness.level}</span>`;
+
+        const pagesList = [...new Set(sources.map((s) => `p.${s.page_number}`))].join(", ");
+        const citedCount = (groundedness.cited_indices || []).length;
+        const pop = document.createElement("div");
+        pop.classList.add("popover-panel", "popover-narrow", "popover-up");
+        pop.hidden = true;
+        pop.setAttribute("role", "dialog");
+        pop.innerHTML = `
+            <p class="popover-title">${groundedness.level} Grounding (${groundedness.score}%)</p>
+            <p class="popover-copy">${citedCount} cited passage(s)${pagesList ? ` from ${pagesList}` : ""}. ${lvl === "low" ? "Few matching passages found — consider rephrasing or selecting another document." : "Claims align with retrieved document passages."}</p>
+        `;
+
+        if (originalQuestion) {
+            const retryLink = document.createElement("button");
+            retryLink.type = "button";
+            retryLink.classList.add("text-link-btn");
+            retryLink.style.marginTop = "6px";
+            retryLink.textContent = "Rephrase and retry";
+            retryLink.addEventListener("click", () => {
+                closeLayer(pop);
+                questionInput.value = originalQuestion;
+                autoResizeTextarea();
+                updateSendButtonState();
+                questionInput.focus();
+            });
+            pop.appendChild(retryLink);
+        }
+
+        chip.addEventListener("click", () => togglePopover(pop, chip));
+        anchor.appendChild(chip);
+        anchor.appendChild(pop);
+        actionsBar.appendChild(anchor);
+
+        if (lvl === "low") {
+            const callout = document.createElement("div");
+            callout.classList.add("low-grounding-callout");
+            callout.innerHTML = `<span>This answer may not be fully supported by the document. Review the sources or try rephrasing.</span>`;
+            const dismissBtn = document.createElement("button");
+            dismissBtn.type = "button";
+            dismissBtn.classList.add("text-link-btn");
+            dismissBtn.textContent = "Dismiss";
+            dismissBtn.addEventListener("click", () => callout.remove());
+            callout.appendChild(dismissBtn);
+            targetCol.appendChild(callout);
+        }
+    }
+
+    targetCol.appendChild(actionsBar);
 }
 
 function addSources(wrapper, sources) {
-    if (!sources || sources.length === 0) return;
+    if (!sources || !sources.length) return;
+    const targetCol = wrapper.querySelector(".ai-content-col") || wrapper;
+    targetCol.querySelector(".sources-summary-wrap")?.remove();
 
-    const existing = wrapper.querySelector(".sources-container");
-    if (existing) existing.remove();
+    const wrap = document.createElement("div");
+    wrap.classList.add("sources-summary-wrap");
 
-    const sourcesContainer = document.createElement("div");
-    sourcesContainer.classList.add("sources-container");
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.classList.add("sources-toggle-btn");
+    toggleBtn.setAttribute("aria-expanded", "false");
+    toggleBtn.textContent = `Sources used (${sources.length}) ▾`;
 
-    const sourcesTitle = document.createElement("div");
-    sourcesTitle.classList.add("sources-title");
-    sourcesTitle.textContent = "Sources (click to preview)";
-    sourcesContainer.appendChild(sourcesTitle);
+    const compactRow = document.createElement("div");
+    compactRow.classList.add("sources-compact-chips");
 
-    const sourcesList = document.createElement("div");
-    sourcesList.classList.add("sources-list");
+    const grid = document.createElement("div");
+    grid.classList.add("sources-list");
+    grid.hidden = true;
 
-    const snippetBox = document.createElement("div");
-    snippetBox.classList.add("source-snippet-box");
-    snippetBox.hidden = true;
+    const normalizedSources = sources.map((s, i) => ({ ...s, index: s.index || i + 1 }));
 
-    const showMultiFile = selectedDocumentIds.size > 1;
-    const seen = new Set();
+    normalizedSources.forEach((src, i) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.classList.add("inline-cite");
+        chip.textContent = `[${src.index}] p.${src.page_number}`;
+        chip.addEventListener("click", () => openSourceViewer(normalizedSources, i, "page", chip));
+        compactRow.appendChild(chip);
 
-    sources.forEach((source) => {
-        const key = `${source.filename || ""}_${source.page_number}_${source.chunk_number}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-
-        const sourceCard = document.createElement("button");
-        sourceCard.type = "button";
-        sourceCard.classList.add("source-card");
-        const prefix = showMultiFile && source.filename ? `${source.filename} · ` : "";
-        sourceCard.textContent = `${prefix}Page ${source.page_number}`;
-
-        sourceCard.addEventListener("click", () => {
-            const isActive = sourceCard.classList.contains("active");
-            sourcesList.querySelectorAll(".source-card").forEach((c) => c.classList.remove("active"));
-
-            if (isActive || !source.snippet) {
-                snippetBox.hidden = true;
-                return;
-            }
-
-            sourceCard.classList.add("active");
-            snippetBox.textContent = source.snippet;
-            snippetBox.hidden = false;
-            chatMessages.scrollTop = chatMessages.scrollHeight;
-        });
-
-        sourcesList.appendChild(sourceCard);
+        const card = document.createElement("button");
+        card.type = "button";
+        card.classList.add("source-card");
+        card.innerHTML = `<div class="source-card-head"><span>[${src.index}] Page ${src.page_number}</span><span>↗</span></div><div class="source-card-snippet">${escapeHtml(src.snippet || "")}</div>`;
+        card.addEventListener("click", () => openSourceViewer(normalizedSources, i, "page", card));
+        grid.appendChild(card);
     });
 
-    sourcesContainer.appendChild(sourcesList);
-    sourcesContainer.appendChild(snippetBox);
-    wrapper.appendChild(sourcesContainer);
+    toggleBtn.addEventListener("click", () => {
+        const expanded = grid.hidden;
+        grid.hidden = !expanded;
+        compactRow.hidden = expanded;
+        toggleBtn.setAttribute("aria-expanded", String(expanded));
+        toggleBtn.textContent = `Sources used (${sources.length}) ${expanded ? "▴" : "▾"}`;
+    });
+
+    wrap.appendChild(toggleBtn);
+    wrap.appendChild(compactRow);
+    wrap.appendChild(grid);
+    targetCol.appendChild(wrap);
+    targetCol._sources = normalizedSources;
 }
 
-function setMessageError(messageElement, text) {
-    messageElement.textContent = text;
-    messageElement.classList.remove("ai-message", "loading-message");
-    messageElement.classList.add("error-message");
+function renderMessageErrorWithRetry(loadingMessage, errText, question) {
+    loadingMessage.classList.remove("loading-message", "is-streaming");
+    loadingMessage.innerHTML = "";
+    const box = document.createElement("div");
+    box.classList.add("error-state-box");
+    const msg = document.createElement("span");
+    msg.textContent = errText;
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.gap = "8px";
+    const copyErr = document.createElement("button");
+    copyErr.type = "button";
+    copyErr.classList.add("secondary-button");
+    copyErr.textContent = "Copy error";
+    copyErr.addEventListener("click", () => navigator.clipboard.writeText(errText));
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.classList.add("secondary-button");
+    retryBtn.textContent = "Retry";
+    retryBtn.addEventListener("click", () => {
+        loadingMessage.closest(".message-wrapper")?.remove();
+        submitQuestion(question);
+    });
+    actions.appendChild(copyErr);
+    actions.appendChild(retryBtn);
+    box.appendChild(msg);
+    box.appendChild(actions);
+    loadingMessage.appendChild(box);
 }
+
+// ============================================================================
+// Streaming Question Submission (rAF Throttled + AbortController)
+// ============================================================================
 
 async function submitQuestion(question) {
+    if (!question) return;
+
     if (selectedDocumentIds.size === 0) {
-        addMessage("Please upload or select a PDF first.", "ai-message");
-        return;
+        if (documents.length > 0) {
+            selectedDocumentIds.add(documents[0].document_id);
+            saveSelectedDocsToStorage();
+            renderDocumentList();
+        } else {
+            showToast("Upload or select a PDF first.", { type: "error" });
+            setSidebarCollapsed(false);
+            return;
+        }
     }
 
-    if (!question) return;
+    const controller = new AbortController();
+    currentStreamController = controller;
+    chatMessages.setAttribute("aria-busy", "true");
+    updateSendButtonState();
 
     addMessage(question, "user-message");
     questionInput.value = "";
+    autoResizeTextarea();
+    updateSendButtonState();
 
-    const loadingMessage = addMessage("Thinking", "ai-message loading-message");
-    const wrapper = loadingMessage.parentElement;
+    const loadingMessage = addMessage("", "ai-message loading-message");
+    const wrapper = loadingMessage.closest(".message-wrapper");
     let accumulatedAnswer = "";
-    let pendingSources = null;
+    let pendingSources = [];
+    let groundedness = null;
+    let rafScheduled = false;
 
-    const askLabel = askButton.querySelector("span");
+    const flushMarkdown = () => {
+        rafScheduled = false;
+        if (accumulatedAnswer) {
+            loadingMessage.innerHTML = renderMarkdownSafe(accumulatedAnswer, pendingSources);
+            scrollToBottomIfFollowing();
+        }
+    };
+
+    const stageTimer = setTimeout(() => {
+        const lbl = loadingMessage.querySelector(".stream-stage-label");
+        if (lbl) lbl.textContent = "Reading passages...";
+    }, 650);
 
     try {
-        askButton.disabled = true;
-        if (askLabel) askLabel.textContent = "Thinking...";
-
         const response = await fetch("/ask/stream", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify({
                 question,
                 document_ids: [...selectedDocumentIds],
                 history: chatHistory,
+                conversation_id: activeConversationId,
+                persona: currentPersona,
+                compare_mode: compareModeCheckbox.checked,
             }),
         });
+
+        clearTimeout(stageTimer);
 
         if (!response.ok) {
             let errText = `Request failed (${response.status}).`;
             try {
                 const errJson = await response.json();
                 if (errJson.error) errText = errJson.error;
-            } catch {
-                // Non-JSON fallback
-            }
-            setMessageError(loadingMessage, errText);
+            } catch {}
+            renderMessageErrorWithRetry(loadingMessage, errText, question);
             return;
         }
 
@@ -568,63 +2040,393 @@ async function submitQuestion(question) {
             for (const rawEvent of events) {
                 const line = rawEvent.trim();
                 if (!line.startsWith("data:")) continue;
-
                 const payload = JSON.parse(line.slice(5).trim());
+
                 if (payload.type === "sources") {
-                    pendingSources = payload.sources;
+                    pendingSources = payload.sources || [];
+                    const lbl = loadingMessage.querySelector(".stream-stage-label");
+                    if (lbl) lbl.textContent = "Writing answer...";
                 } else if (payload.type === "token") {
                     if (!accumulatedAnswer) {
                         loadingMessage.classList.remove("loading-message");
+                        loadingMessage.classList.add("is-streaming");
                     }
                     accumulatedAnswer += payload.text;
-                    loadingMessage.innerHTML = renderMarkdownSafe(accumulatedAnswer);
-                    chatMessages.scrollTop = chatMessages.scrollHeight;
+                    if (!rafScheduled) {
+                        rafScheduled = true;
+                        requestAnimationFrame(flushMarkdown);
+                    }
+                } else if (payload.type === "done") {
+                    groundedness = payload.groundedness || null;
+                    if (payload.conversation_id) activeConversationId = payload.conversation_id;
                 } else if (payload.type === "error") {
-                    setMessageError(loadingMessage, payload.error || "Generation failed.");
+                    renderMessageErrorWithRetry(loadingMessage, payload.error || "Generation failed.", question);
                     return;
                 }
             }
         }
 
+        flushMarkdown();
+        loadingMessage.classList.remove("is-streaming");
+
         if (accumulatedAnswer) {
-            attachCopyButton(wrapper, accumulatedAnswer);
+            attachAnswerControls(wrapper, accumulatedAnswer, groundedness, question, pendingSources);
             chatHistory.push({ role: "user", content: question });
             chatHistory.push({ role: "assistant", content: accumulatedAnswer });
+            conversationLog.push({ question, answer: accumulatedAnswer, sources: pendingSources });
+            exportMenuBtn.disabled = false;
+            loadConversations();
         }
 
-        if (pendingSources && pendingSources.length > 0) {
-            addSources(wrapper, pendingSources);
+        if (pendingSources.length > 0) addSources(wrapper, pendingSources);
+        scrollToBottomIfFollowing();
+    } catch (err) {
+        clearTimeout(stageTimer);
+        loadingMessage.classList.remove("is-streaming", "loading-message");
+        if (err.name === "AbortError") {
+            flushMarkdown();
+            if (accumulatedAnswer) {
+                attachAnswerControls(wrapper, accumulatedAnswer, groundedness, question, pendingSources);
+                if (pendingSources.length) addSources(wrapper, pendingSources);
+            } else {
+                loadingMessage.textContent = "Generation stopped.";
+            }
+            showToast("Generation stopped");
+        } else {
+            renderMessageErrorWithRetry(loadingMessage, "Network error while asking the question.", question);
         }
-
-        chatMessages.scrollTop = chatMessages.scrollHeight;
-    } catch (error) {
-        setMessageError(loadingMessage, "Something went wrong while asking the question.");
-        console.error(error);
     } finally {
-        askButton.disabled = selectedDocumentIds.size === 0;
-        if (askLabel) askLabel.textContent = "Ask";
+        currentStreamController = null;
+        chatMessages.setAttribute("aria-busy", "false");
+        updateSendButtonState();
     }
 }
 
-questionForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    await submitQuestion(questionInput.value.trim());
+// ============================================================================
+// Composer, Custom Mode Listbox, Voice & Event Delegation
+// ============================================================================
+
+function autoResizeTextarea() {
+    questionInput.style.height = "auto";
+    questionInput.style.height = `${Math.min(questionInput.scrollHeight, 192)}px`;
+}
+
+questionInput.addEventListener("input", () => {
+    autoResizeTextarea();
+    updateSendButtonState();
 });
 
-chatMessages.addEventListener("click", (event) => {
-    const chip = event.target.closest(".prompt-chip");
-    if (!chip) return;
-    const prompt = chip.getAttribute("data-prompt");
-    if (prompt) {
-        submitQuestion(prompt);
+questionInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        if (!askButton.disabled && !currentStreamController) questionForm.requestSubmit();
     }
 });
 
-clearChatButton.addEventListener("click", () => {
-    questionInput.value = "";
-    chatHistory = [];
-    renderEmptyChat();
+questionForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (currentStreamController) {
+        currentStreamController.abort();
+        return;
+    }
+    await submitQuestion(questionInput.value.trim());
 });
 
-// Initialize library on page load
+personaBtn.addEventListener("click", () => togglePopover(personaListbox, personaBtn));
+personaListbox.addEventListener("click", (e) => {
+    const opt = e.target.closest("li[role='option']");
+    if (!opt) return;
+    currentPersona = opt.dataset.value;
+    personaBtnLabel.textContent = opt.querySelector("strong").textContent;
+    personaListbox.querySelectorAll("li").forEach((li) => li.setAttribute("aria-selected", String(li === opt)));
+    closeLayer(personaListbox);
+});
+
+// Voice Input with permission/unsupported handling
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SpeechRecognition) {
+    voiceInputButton.hidden = true;
+} else {
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-US";
+    recognition.interimResults = false;
+
+    voiceInputButton.addEventListener("click", () => {
+        try {
+            voiceInputButton.classList.add("recording");
+            voiceInputButton.title = "Listening...";
+            recognition.start();
+        } catch {
+            voiceInputButton.classList.remove("recording");
+        }
+    });
+
+    recognition.onresult = (e) => {
+        const transcript = e.results?.[0]?.[0]?.transcript || "";
+        if (transcript) {
+            questionInput.value = transcript;
+            autoResizeTextarea();
+            updateSendButtonState();
+            questionInput.focus();
+        }
+    };
+    recognition.onerror = () => {
+        voiceInputButton.classList.remove("recording");
+        showToast("Microphone permission denied or unavailable.", { type: "error" });
+    };
+    recognition.onend = () => {
+        voiceInputButton.classList.remove("recording");
+        voiceInputButton.title = "Ask by voice";
+    };
+}
+
+// Citation Hover/Click & Table Exports
+chatMessages.addEventListener("click", async (e) => {
+    const chip = e.target.closest(".prompt-chip[data-prompt]");
+    if (chip) {
+        submitQuestion(chip.getAttribute("data-prompt"));
+        return;
+    }
+
+    const citeBtn = e.target.closest(".inline-cite");
+    if (citeBtn) {
+        const col = citeBtn.closest(".ai-content-col");
+        const sources = col?._sources || [];
+        const citeNum = parseInt(citeBtn.dataset.cite || "0", 10);
+        const idx = sources.findIndex((s) => s.index === citeNum);
+        if (idx !== -1) {
+            openSourceViewer(sources, idx, "page", citeBtn);
+        } else {
+            const pop = citeBtn.nextElementSibling;
+            if (pop && pop.classList.contains("cite-popover")) togglePopover(pop, citeBtn);
+        }
+        return;
+    }
+
+    const copyCodeBtn = e.target.closest(".code-copy-btn");
+    if (copyCodeBtn) {
+        const code = copyCodeBtn.closest(".code-block")?.querySelector("code")?.textContent || "";
+        await navigator.clipboard.writeText(code);
+        copyCodeBtn.textContent = "Copied";
+        setTimeout(() => { copyCodeBtn.textContent = "Copy"; }, 1500);
+        return;
+    }
+
+    const exportBtn = e.target.closest(".table-export-btn");
+    if (exportBtn) {
+        const table = exportBtn.closest(".table-wrap")?.querySelector("table");
+        if (!table) return;
+        const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+        const rows = [...table.querySelectorAll("tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent.trim()));
+        if (exportBtn.dataset.export === "csv") {
+            const csv = [headers, ...rows].map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n");
+            const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "extracted-table.csv";
+            a.click();
+            URL.revokeObjectURL(url);
+        } else {
+            await navigator.clipboard.writeText(JSON.stringify(rows.map((r) => Object.fromEntries(headers.map((h, i) => [h, r[i] ?? ""]))), null, 2));
+            exportBtn.textContent = "Copied!";
+            setTimeout(() => { exportBtn.textContent = "Copy JSON"; }, 1500);
+        }
+    }
+});
+
+// Show citation popover on hover as well as focus/click
+chatMessages.addEventListener("mouseover", (e) => {
+    const wrap = e.target.closest(".cite-wrap");
+    if (wrap) {
+        const pop = wrap.querySelector(".cite-popover");
+        if (pop) pop.hidden = false;
+    }
+});
+chatMessages.addEventListener("mouseout", (e) => {
+    const wrap = e.target.closest(".cite-wrap");
+    if (wrap && !wrap.contains(e.relatedTarget)) {
+        const pop = wrap.querySelector(".cite-popover");
+        if (pop) pop.hidden = true;
+    }
+});
+
+// ============================================================================
+// Insights, Quiz, Compare, Export & Clear
+// ============================================================================
+
+insightsButton.addEventListener("click", async () => {
+    const docId = [...selectedDocumentIds][0];
+    if (!docId) return;
+    insightsBanner.hidden = false;
+    insightsContent.innerHTML = '<div class="skeleton-row"></div>';
+    try {
+        const resp = await fetch(`/documents/${encodeURIComponent(docId)}/insights`, { method: "POST" });
+        const data = await resp.json();
+        if (!resp.ok) { insightsContent.textContent = data.error || "Unable to generate brief."; return; }
+        let html = "<ul>";
+        (data.summary || []).forEach((item) => { html += `<li>${escapeHtml(item)}</li>`; });
+        html += "</ul>";
+        if (data.suggested_questions?.length) {
+            html += '<div class="starter-prompts">';
+            data.suggested_questions.forEach((q) => {
+                html += `<button type="button" class="prompt-chip" data-prompt="${escapeHtml(q)}">${escapeHtml(q)}</button>`;
+            });
+            html += "</div>";
+        }
+        insightsContent.innerHTML = html;
+    } catch {
+        insightsContent.textContent = "Failed to load executive brief.";
+    }
+});
+
+insightsContent.addEventListener("click", (e) => {
+    const chip = e.target.closest(".prompt-chip");
+    if (chip) submitQuestion(chip.getAttribute("data-prompt"));
+});
+closeInsightsBtn.addEventListener("click", () => { insightsBanner.hidden = true; });
+
+quizButton.addEventListener("click", async () => {
+    const docId = [...selectedDocumentIds][0];
+    if (!docId) return;
+    openLayer(quizModal, { trigger: quizButton, isModal: true });
+    quizBody.innerHTML = '<div class="skeleton-row"></div><div class="skeleton-row"></div>';
+    try {
+        const resp = await fetch(`/documents/${encodeURIComponent(docId)}/quiz`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ num_questions: 4 }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) { quizBody.textContent = data.error || "Unable to generate quiz."; return; }
+        const questions = data.questions || [];
+        if (!questions.length) { quizBody.textContent = "No quiz questions generated."; return; }
+
+        quizBody.innerHTML = "";
+        questions.forEach((q, qIdx) => {
+            const card = document.createElement("div");
+            card.classList.add("quiz-question-card");
+            const title = document.createElement("strong");
+            title.textContent = `Q${qIdx + 1}. ${q.question}`;
+            card.appendChild(title);
+            const opts = document.createElement("div");
+            opts.classList.add("quiz-options");
+            const exp = document.createElement("div");
+            exp.classList.add("quiz-explanation");
+            exp.hidden = true;
+            exp.textContent = `${q.explanation || ""} (Page ${q.page_number || "?"})`;
+
+            (q.options || []).forEach((optText, optIdx) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.classList.add("quiz-option-btn");
+                btn.textContent = optText;
+                btn.addEventListener("click", () => {
+                    opts.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+                    if (optIdx === q.correct_index) btn.classList.add("correct");
+                    else {
+                        btn.classList.add("wrong");
+                        opts.querySelectorAll("button")[q.correct_index]?.classList.add("correct");
+                    }
+                    exp.hidden = false;
+                });
+                opts.appendChild(btn);
+            });
+            card.appendChild(opts);
+            card.appendChild(exp);
+            quizBody.appendChild(card);
+        });
+    } catch {
+        quizBody.textContent = "Failed to generate quiz.";
+    }
+});
+
+closeQuizModal.addEventListener("click", () => closeLayer(quizModal));
+quizModal.addEventListener("click", (e) => { if (e.target === quizModal) closeLayer(quizModal); });
+
+libraryCompareBtn.addEventListener("click", () => {
+    compareModeCheckbox.checked = true;
+    submitQuestion("Compare the selected documents, highlighting key agreements, differences, and any contradictions.");
+});
+
+function buildMarkdownTranscript() {
+    const md = ["# Talk to PDF Conversation\n"];
+    conversationLog.forEach((t, idx) => {
+        md.push(`## Q${idx + 1}: ${t.question}\n\n${t.answer}\n`);
+        if (t.sources.length) {
+            md.push(`*Sources: ${t.sources.map((s) => `${s.filename || "PDF"} (Page ${s.page_number})`).join(", ")}*\n`);
+        }
+    });
+    return md.join("\n");
+}
+
+exportChatBtn.addEventListener("click", () => {
+    closeLayer(exportMenu);
+    if (!conversationLog.length) return;
+    const blob = new Blob([buildMarkdownTranscript()], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "talk-to-pdf-chat.md";
+    a.click();
+    URL.revokeObjectURL(url);
+});
+
+exportCopyBtn.addEventListener("click", async () => {
+    closeLayer(exportMenu);
+    if (!conversationLog.length) return;
+    await navigator.clipboard.writeText(buildMarkdownTranscript());
+    showToast("Conversation copied to clipboard");
+});
+
+exportPrintBtn.addEventListener("click", () => {
+    closeLayer(exportMenu);
+    window.print();
+});
+
+clearChatBtn.addEventListener("click", () => {
+    closeLayer(headerMoreMenu);
+    if (!chatHistory.length && !conversationLog.length) {
+        startNewChat();
+        return;
+    }
+    openConfirm("Clear the current conversation view? Saved chats remain in Chats unless deleted.", () => {
+        startNewChat();
+        showToast("Conversation cleared");
+    }, headerMoreBtn);
+});
+
+// ============================================================================
+// Offline & Readiness Banners
+// ============================================================================
+
+function updateOnlineBanner() {
+    offlineBanner.hidden = navigator.onLine;
+}
+window.addEventListener("online", updateOnlineBanner);
+window.addEventListener("offline", updateOnlineBanner);
+updateOnlineBanner();
+
+async function checkReadiness() {
+    try {
+        const resp = await fetch("/ready");
+        if (!resp.ok) {
+            readyBanner.hidden = false;
+            setTimeout(checkReadiness, 5000);
+        } else {
+            readyBanner.hidden = true;
+        }
+    } catch {
+        readyBanner.hidden = false;
+        setTimeout(checkReadiness, 5000);
+    }
+}
+
+// ============================================================================
+// Init
+// ============================================================================
 loadDocuments();
+loadConversations();
+renderEmptyChat();
+updateSendButtonState();
+checkReadiness();

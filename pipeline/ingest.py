@@ -4,9 +4,11 @@ import hashlib
 import os
 import uuid
 
+from db.database import upsert_document
 from embeddings.embedder import embed_chunks
 from ingestion.chunker import chunk_text
 from ingestion.pdf_loader import extract_text_from_pdf
+from storage.pdf_store import save_pdf
 from vectorstore.chroma_store import add_chunks, find_document_by_hash
 
 
@@ -54,4 +56,7 @@ def ingest_pdf(file_path, filename=None):
     ]
 
     add_chunks(chunks, vectors, metadata_list)
+    save_pdf(file_path, document_id)
+    page_count = len({c["page_number"] for c in chunks})
+    upsert_document(document_id, display_name, document_hash, page_count, len(chunks))
     return document_id
