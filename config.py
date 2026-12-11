@@ -1,0 +1,38 @@
+from functools import lru_cache
+import os
+
+from dotenv import load_dotenv
+from google import genai
+
+load_dotenv()
+
+GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2")
+GEMINI_GENERATION_MODEL = os.getenv("GEMINI_GENERATION_MODEL", "gemini-3.6-flash")
+CHROMA_DB_PATH = os.getenv("CHROMA_DB_PATH", "./chroma_db")
+CHROMA_COLLECTION_NAME = os.getenv("CHROMA_COLLECTION_NAME", "documents_gemini")
+
+MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+CHUNK_SIZE = 2500
+CHUNK_OVERLAP = 300
+EMBEDDING_BATCH_SIZE = 100
+DEFAULT_TOP_K = 5
+MAX_RETRIEVAL_DISTANCE = float(os.getenv("MAX_RETRIEVAL_DISTANCE", "1.1"))
+MAX_HISTORY_TURNS = 6
+
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-insecure-secret-change-me")
+API_AUTH_TOKEN = os.getenv("API_AUTH_TOKEN", "").strip()
+RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "60"))
+RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+
+
+@lru_cache(maxsize=1)
+def get_gemini_client() -> genai.Client:
+    """Return a lazily initialized Gemini client, validating API key presence."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError(
+            "GEMINI_API_KEY is not configured. "
+            "Please set it in your environment or .env file."
+        )
+    return genai.Client(api_key=api_key)

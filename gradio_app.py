@@ -1,78 +1,110 @@
-
 import os
 
 import gradio as gr
 
+from config import MAX_PDF_SIZE_BYTES
+from generation.generator import (
+    generate_answer_stream,
+    rewrite_query_with_history,
+)
 from pipeline.ingest import ingest_pdf
 from retrieval.retriever import retrieve
-from generation.generator import generate_answer
+from security import is_valid_pdf_file
 
-
-MAX_PDF_SIZE = 10 * 1024 * 1024
+MAX_PDF_SIZE = MAX_PDF_SIZE_BYTES
 
 
 def process_pdf(file_path):
     if not file_path:
-        return "Please upload a PDF first.", None
+        return "Please upload a PDF first.", None, []
 
     if not file_path.lower().endswith(".pdf"):
-        return "Only PDF files are supported.", None
+        return "Only PDF files are supported.", None, []
 
     if os.path.getsize(file_path) > MAX_PDF_SIZE:
-        return "PDF exceeds the 10 MB size limit.", None
+        return "PDF exceeds the 10 MB size limit.", None, []
+
+    if not is_valid_pdf_file(file_path):
+        return "Invalid PDF file content.", None, []
 
     try:
-        document_id = ingest_pdf(file_path)
+        document_id = ingest_pdf(
+            file_path,
+            filename=os.path.basename(file_path),
+        )
         return (
             "PDF processed successfully! You can now ask questions.",
             document_id,
+            [],
         )
     except ValueError as exc:
-        return str(exc), None
+        return str(exc), None, []
     except RuntimeError as exc:
-        return str(exc), None
+        return str(exc), None, []
     except Exception:
         return (
             "Something went wrong while processing the PDF. "
             "Check the Space logs for details.",
             None,
+            [],
         )
 
 
-def answer_question(question, document_id):
+def answer_question(question, document_id, history):
+    history = history or []
+
     if not document_id:
-        return "Please upload and process a PDF first.", ""
+        yield "Please upload and process a PDF first.", "", history
+        return
 
     if not question or not question.strip():
-        return "Please enter a question.", ""
+        yield "Please enter a question.", "", history
+        return
+
+    clean_question = question.strip()
+    search_query = (
+        rewrite_query_with_history(clean_question, history)
+        if history
+        else clean_question
+    )
 
     try:
-        chunks = retrieve(question.strip(), document_id)
+        chunks = retrieve(search_query, document_id)
 
         if not chunks:
-            return (
+            yield (
                 "Your question doesn't seem to be answered by the active PDF.",
                 "",
+                history,
             )
-
-        answer = generate_answer(question.strip(), chunks)
+            return
 
         source_lines = [
-            f"- Page {chunk['page_number']}, "
-            f"chunk {chunk['chunk_number']}"
+            f"- Page {chunk['page_number']}, chunk {chunk['chunk_number']}"
             for chunk in chunks
         ]
-
         sources = "\n".join(source_lines)
-        return answer, sources
+
+        accumulated = ""
+        for token in generate_answer_stream(clean_question, chunks, history=history):
+            accumulated += token
+            yield accumulated, sources, history
+
+        updated_history = [
+            *history,
+            {"role": "user", "content": clean_question},
+            {"role": "assistant", "content": accumulated},
+        ]
+        yield accumulated, sources, updated_history
 
     except RuntimeError as exc:
-        return f"Unable to process your question: {exc}", ""
+        yield f"Unable to process your question: {exc}", "", history
     except Exception:
-        return (
+        yield (
             "Something went wrong while answering. "
             "Check the Space logs for details.",
             "",
+            history,
         )
 
 
@@ -80,12 +112,13 @@ with gr.Blocks(title="TalktoPdfGPT") as demo:
     gr.Markdown(
         """
         # TalktoPdfGPT
-        Upload a PDF and ask questions about its contents.
-        Answers are generated using retrieved PDF passages.
+        Upload a PDF and ask multi-turn questions about its contents.
+        Answers are streamed and grounded in retrieved PDF passages.
         """
     )
 
     document_state = gr.State(value=None)
+    history_state = gr.State(value=[])
 
     pdf_file = gr.File(
         label="Upload your PDF",
@@ -99,7 +132,7 @@ with gr.Blocks(title="TalktoPdfGPT") as demo:
     process_button.click(
         fn=process_pdf,
         inputs=[pdf_file],
-        outputs=[upload_status, document_state],
+        outputs=[upload_status, document_state, history_state],
     )
 
     question = gr.Textbox(
@@ -113,14 +146,14 @@ with gr.Blocks(title="TalktoPdfGPT") as demo:
 
     ask_button.click(
         fn=answer_question,
-        inputs=[question, document_state],
-        outputs=[answer, sources],
+        inputs=[question, document_state, history_state],
+        outputs=[answer, sources, history_state],
     )
 
     question.submit(
         fn=answer_question,
-        inputs=[question, document_state],
-        outputs=[answer, sources],
+        inputs=[question, document_state, history_state],
+        outputs=[answer, sources, history_state],
     )
 
 if __name__ == "__main__":
