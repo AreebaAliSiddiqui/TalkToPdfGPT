@@ -172,6 +172,29 @@ def db_delete_document(document_id: str) -> bool:
             return cur.rowcount > 0
 
 
+def db_document_exists(document_id: str) -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM documents WHERE document_id = %s", (document_id,))
+            return cur.fetchone() is not None
+
+
+def db_rename_document(document_id: str, new_filename: str) -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE documents SET filename = %s WHERE document_id = %s",
+                (new_filename, document_id),
+            )
+            return cur.rowcount > 0
+
+
 def ensure_conversation(conversation_id: str | None = None, title: str | None = None) -> str:
     conv_id = conversation_id or str(uuid.uuid4())
     if not is_db_configured():
@@ -257,6 +280,19 @@ def db_delete_conversation(conversation_id: str) -> bool:
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM conversations WHERE id = %s", (conversation_id,))
+            return cur.rowcount > 0
+
+
+def db_rename_conversation(conversation_id: str, new_title: str) -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE conversations SET title = %s, updated_at = NOW() WHERE id = %s",
+                (new_title, conversation_id),
+            )
             return cur.rowcount > 0
 
 

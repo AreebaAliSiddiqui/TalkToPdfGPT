@@ -19,6 +19,8 @@ from db.database import (
     db_delete_conversation,
     db_delete_document,
     db_list_documents,
+    db_rename_conversation,
+    db_rename_document,
     ensure_conversation,
     get_cached_insights,
     get_conversation_messages,
@@ -212,13 +214,29 @@ def ready():
 @app.route("/documents", methods=["GET"])
 def get_documents():
     try:
-        documents = db_list_documents() if is_db_configured() else []
-        if not documents:
-            documents = list_documents()
+        documents = db_list_documents() if is_db_configured() else list_documents()
     except Exception:
         logger.exception("Failed to list documents")
         return jsonify({"error": "Unable to load documents."}), 500
     return jsonify({"documents": documents})
+
+
+@app.route("/documents/<document_id>", methods=["PATCH"])
+def rename_document(document_id):
+    if not is_db_configured():
+        return jsonify({"message": "Document renamed locally"})
+    data = request.get_json(silent=True) or {}
+    new_name = (data.get("filename") or "").strip() if isinstance(data, dict) else ""
+    if not new_name:
+        return jsonify({"error": "Filename is required"}), 400
+    try:
+        updated = db_rename_document(document_id, new_name)
+    except Exception:
+        logger.exception("Failed to rename document %s", document_id)
+        return jsonify({"error": "Unable to rename document."}), 500
+    if not updated:
+        return jsonify({"error": "Document not found"}), 404
+    return jsonify({"message": "Document renamed", "filename": new_name})
 
 
 @app.route("/documents/<document_id>", methods=["DELETE"])
@@ -277,6 +295,24 @@ def remove_conversation(conversation_id):
     return jsonify({"message": "Conversation deleted"})
 
 
+@app.route("/conversations/<conversation_id>", methods=["PATCH"])
+def rename_conversation(conversation_id):
+    if not is_db_configured():
+        return jsonify({"message": "Conversation renamed locally"})
+    data = request.get_json(silent=True) or {}
+    new_title = (data.get("title") or "").strip() if isinstance(data, dict) else ""
+    if not new_title:
+        return jsonify({"error": "Title is required"}), 400
+    try:
+        updated = db_rename_conversation(conversation_id, new_title)
+    except Exception:
+        logger.exception("Failed to rename conversation %s", conversation_id)
+        return jsonify({"error": "Unable to rename conversation."}), 500
+    if not updated:
+        return jsonify({"error": "Conversation not found"}), 404
+    return jsonify({"message": "Conversation renamed", "title": new_title})
+
+
 @app.route("/documents/<document_id>/page/<int:page_number>", methods=["GET"])
 def get_document_page_preview(document_id, page_number):
     raw_dpi = request.args.get("dpi", "150")
@@ -330,8 +366,15 @@ def get_document_quiz(document_id):
         return jsonify({"error": "Document not found"}), 404
 
     data = request.get_json(silent=True) or {}
-    num_questions = data.get("num_questions", 4) if isinstance(data, dict) else 4
-    num_questions = max(1, min(8, int(num_questions)))
+    raw_num = data.get("num_questions", 4) if isinstance(data, dict) else 4
+    if raw_num is None:
+        num_questions = 4
+    else:
+        try:
+            num_questions = int(raw_num)
+        except (TypeError, ValueError):
+            return jsonify({"error": "num_questions must be an integer."}), 400
+    num_questions = max(1, min(8, num_questions))
 
     try:
         quiz = generate_document_quiz(chunks, num_questions=num_questions)
@@ -384,6 +427,18 @@ def upload_pdf():
     })
 
 
+def _persist_turn(data, question, answer, sources=None, groundedness=None):
+    if not is_db_configured():
+        return None
+    conv_id = ensure_conversation(
+        data.get("conversation_id") if isinstance(data, dict) else None,
+        title=question[:80],
+    )
+    save_message(conv_id, "user", question)
+    save_message(conv_id, "assistant", answer, sources=sources, groundedness=groundedness)
+    return conv_id
+
+
 @app.route("/ask", methods=["POST"])
 def ask_question():
     data = request.get_json(silent=True) or {}
@@ -413,7 +468,17 @@ def ask_question():
         }), 500
 
     if not retrieved_chunks:
-        return jsonify({"answer": NO_ANSWER_MESSAGE})
+        conv_id = _persist_turn(
+            data,
+            question,
+            NO_ANSWER_MESSAGE,
+            sources=[],
+            groundedness=compute_groundedness([], ""),
+        )
+        payload = {"answer": NO_ANSWER_MESSAGE}
+        if conv_id:
+            payload["conversation_id"] = conv_id
+        return jsonify(payload)
 
     try:
         if history or persona != "general" or is_compare or json_schema:
@@ -437,12 +502,7 @@ def ask_question():
 
     sources = _format_sources(retrieved_chunks)
     groundedness = compute_groundedness(retrieved_chunks, answer)
-
-    conv_id = None
-    if is_db_configured():
-        conv_id = ensure_conversation(data.get("conversation_id") if isinstance(data, dict) else None, title=question[:80])
-        save_message(conv_id, "user", question)
-        save_message(conv_id, "assistant", answer, sources=sources, groundedness=groundedness)
+    conv_id = _persist_turn(data, question, answer, sources=sources, groundedness=groundedness)
 
     payload = {
         "answer": answer,
@@ -484,8 +544,13 @@ def ask_question_stream():
 
     def event_stream():
         if not retrieved_chunks:
+            empty_g = compute_groundedness([], "")
+            conv_id = _persist_turn(data, question, NO_ANSWER_MESSAGE, sources=[], groundedness=empty_g)
             yield f"data: {json.dumps({'type': 'token', 'text': NO_ANSWER_MESSAGE})}\n\n"
-            yield f"data: {json.dumps({'type': 'done', 'groundedness': compute_groundedness([], '')})}\n\n"
+            done_payload = {"type": "done", "groundedness": empty_g}
+            if conv_id:
+                done_payload["conversation_id"] = conv_id
+            yield f"data: {json.dumps(done_payload)}\n\n"
             return
 
         sources = _format_sources(retrieved_chunks)
@@ -505,14 +570,7 @@ def ask_question_stream():
                 yield f"data: {json.dumps({'type': 'token', 'text': token})}\n\n"
             full_answer = "".join(accumulated)
             groundedness = compute_groundedness(retrieved_chunks, full_answer)
-            conv_id = None
-            if is_db_configured():
-                conv_id = ensure_conversation(
-                    data.get("conversation_id") if isinstance(data, dict) else None,
-                    title=question[:80],
-                )
-                save_message(conv_id, "user", question)
-                save_message(conv_id, "assistant", full_answer, sources=sources, groundedness=groundedness)
+            conv_id = _persist_turn(data, question, full_answer, sources=sources, groundedness=groundedness)
             done_payload = {"type": "done", "groundedness": groundedness}
             if conv_id:
                 done_payload["conversation_id"] = conv_id

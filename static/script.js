@@ -5,10 +5,19 @@
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 const VALID_MODES = ["general", "research", "legal", "tutor", "json"];
 
+function safeJsonParse(key, fallback) {
+    try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+    } catch {
+        return fallback;
+    }
+}
+
 // Global state (preserved keys for compatibility)
 let documents = [];
 let selectedDocumentIds = new Set(
-    JSON.parse(localStorage.getItem("talktopdf-selected-docs") || "[]")
+    safeJsonParse("talktopdf-selected-docs", [])
 );
 let chatHistory = [];
 let conversationLog = [];
@@ -16,10 +25,10 @@ let activeConversationId = null;
 let activeConversationDocName = null;
 let conversations = [];
 let pinnedChatIds = new Set(
-    JSON.parse(localStorage.getItem("talktopdf-pinned-chats") || "[]")
+    safeJsonParse("talktopdf-pinned-chats", [])
 );
-let renamedDocs = JSON.parse(localStorage.getItem("talktopdf-doc-names") || "{}");
-let renamedChats = JSON.parse(localStorage.getItem("talktopdf-chat-names") || "{}");
+let renamedDocs = safeJsonParse("talktopdf-doc-names", {});
+let renamedChats = safeJsonParse("talktopdf-chat-names", {});
 let currentPersona = "general";
 let currentStreamController = null;
 let activeUploadXhr = null;
@@ -1097,10 +1106,20 @@ function openDocOverflowMenu(doc, triggerBtn) {
     renameBtn.textContent = "Rename";
     renameBtn.addEventListener("click", () => {
         closeLayer(menu);
-        openRenameDialog("Rename document", getDocDisplayName(doc), (newName) => {
+        openRenameDialog("Rename document", getDocDisplayName(doc), async (newName) => {
             renamedDocs[doc.document_id] = newName;
             localStorage.setItem("talktopdf-doc-names", JSON.stringify(renamedDocs));
+            doc.filename = newName;
             renderDocumentList();
+            try {
+                await fetch(`/documents/${encodeURIComponent(doc.document_id)}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ filename: newName }),
+                });
+            } catch {
+                showToast("Renamed locally; server sync failed.", { type: "error" });
+            }
         }, triggerBtn);
     });
 
@@ -1297,10 +1316,20 @@ function openChatOverflowMenu(conv, triggerBtn) {
     renameBtn.textContent = "Rename";
     renameBtn.addEventListener("click", () => {
         closeLayer(menu);
-        openRenameDialog("Rename chat", renamedChats[conv.id] || conv.title || "", (val) => {
+        openRenameDialog("Rename chat", renamedChats[conv.id] || conv.title || "", async (val) => {
             renamedChats[conv.id] = val;
             localStorage.setItem("talktopdf-chat-names", JSON.stringify(renamedChats));
+            conv.title = val;
             renderConversationList();
+            try {
+                await fetch(`/conversations/${encodeURIComponent(conv.id)}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ title: val }),
+                });
+            } catch {
+                showToast("Renamed locally; server sync failed.", { type: "error" });
+            }
         }, triggerBtn);
     });
 
@@ -1503,7 +1532,26 @@ function scheduleDeleteConversation(conv) {
     });
 }
 
+function flushPendingDeletes() {
+    for (const [convId, timer] of pendingDeleteTimers.entries()) {
+        clearTimeout(timer);
+        pendingDeleteTimers.delete(convId);
+        try {
+            fetch(`/conversations/${encodeURIComponent(convId)}`, {
+                method: "DELETE",
+                keepalive: true,
+            });
+        } catch {}
+    }
+}
+
+window.addEventListener("pagehide", flushPendingDeletes);
+window.addEventListener("beforeunload", flushPendingDeletes);
+
 function startNewChat() {
+    if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+    }
     questionInput.value = "";
     autoResizeTextarea();
     activeConversationId = null;
@@ -2013,9 +2061,8 @@ async function submitQuestion(question) {
             }),
         });
 
-        clearTimeout(stageTimer);
-
         if (!response.ok) {
+            clearTimeout(stageTimer);
             let errText = `Request failed (${response.status}).`;
             try {
                 const errJson = await response.json();
@@ -2047,6 +2094,7 @@ async function submitQuestion(question) {
                     const lbl = loadingMessage.querySelector(".stream-stage-label");
                     if (lbl) lbl.textContent = "Writing answer...";
                 } else if (payload.type === "token") {
+                    clearTimeout(stageTimer);
                     if (!accumulatedAnswer) {
                         loadingMessage.classList.remove("loading-message");
                         loadingMessage.classList.add("is-streaming");
@@ -2060,12 +2108,14 @@ async function submitQuestion(question) {
                     groundedness = payload.groundedness || null;
                     if (payload.conversation_id) activeConversationId = payload.conversation_id;
                 } else if (payload.type === "error") {
+                    clearTimeout(stageTimer);
                     renderMessageErrorWithRetry(loadingMessage, payload.error || "Generation failed.", question);
                     return;
                 }
             }
         }
 
+        clearTimeout(stageTimer);
         flushMarkdown();
         loadingMessage.classList.remove("is-streaming");
 
@@ -2084,7 +2134,8 @@ async function submitQuestion(question) {
         clearTimeout(stageTimer);
         loadingMessage.classList.remove("is-streaming", "loading-message");
         if (err.name === "AbortError") {
-            flushMarkdown();
+            clearTimeout(stageTimer);
+        flushMarkdown();
             if (accumulatedAnswer) {
                 attachAnswerControls(wrapper, accumulatedAnswer, groundedness, question, pendingSources);
                 if (pendingSources.length) addSources(wrapper, pendingSources);

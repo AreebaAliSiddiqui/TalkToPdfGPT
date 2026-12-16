@@ -4,7 +4,7 @@ import hashlib
 import os
 import uuid
 
-from db.database import upsert_document
+from db.database import db_document_exists, upsert_document
 from embeddings.embedder import embed_chunks
 from ingestion.chunker import chunk_text
 from ingestion.pdf_loader import extract_text_from_pdf
@@ -28,6 +28,12 @@ def ingest_pdf(file_path, filename=None):
     existing_document_id = find_document_by_hash(document_hash)
 
     if existing_document_id:
+        save_pdf(file_path, existing_document_id)
+        if not db_document_exists(existing_document_id):
+            pages = extract_text_from_pdf(file_path)
+            chunks = chunk_text(pages)
+            display_name = filename or os.path.basename(file_path)
+            upsert_document(existing_document_id, display_name, document_hash, len(pages), len(chunks))
         return existing_document_id
 
     pages = extract_text_from_pdf(file_path)
@@ -57,6 +63,5 @@ def ingest_pdf(file_path, filename=None):
 
     add_chunks(chunks, vectors, metadata_list)
     save_pdf(file_path, document_id)
-    page_count = len({c["page_number"] for c in chunks})
-    upsert_document(document_id, display_name, document_hash, page_count, len(chunks))
+    upsert_document(document_id, display_name, document_hash, len(pages), len(chunks))
     return document_id
