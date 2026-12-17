@@ -11,6 +11,8 @@ from config import (
     CHROMA_HOST,
     CHROMA_PORT,
     CHROMA_SSL,
+    DATABASE_URL,
+    PGVECTOR_TABLE_NAME,
     VECTOR_STORE_BACKEND,
 )
 from storage.pdf_store import delete_pdf
@@ -41,7 +43,7 @@ def get_chroma_client():
     """Return a lazily initialized local PersistentClient or remote HttpClient."""
     backend = get_vector_store_backend()
     host = os.getenv("CHROMA_HOST", CHROMA_HOST).strip()
-    port = int(os.getenv("CHROMA_PORT", str(CHROMA_PORT)))
+    port = int(os.getenv("CHROMA_PORT", str(CHROMA_PORT)) or str(CHROMA_PORT))
     ssl = os.getenv("CHROMA_SSL", str(CHROMA_SSL)).lower() == "true"
     token = os.getenv("CHROMA_AUTH_TOKEN", CHROMA_AUTH_TOKEN).strip()
     db_path = os.getenv("CHROMA_DB_PATH", CHROMA_DB_PATH)
@@ -49,10 +51,10 @@ def get_chroma_client():
 
 
 @lru_cache(maxsize=4)
-def _cached_pgvector_collection():
+def _cached_pgvector_collection(table_name: str, _db_url: str):
     from vectorstore.pgvector_store import PgVectorCollection
 
-    return PgVectorCollection()
+    return PgVectorCollection(table_name=table_name)
 
 
 @lru_cache(maxsize=4)
@@ -72,14 +74,16 @@ def get_collection():
     """Return the lazily initialized vector collection (local Chroma, remote Chroma, or pgvector)."""
     backend = get_vector_store_backend()
     if backend == "pgvector":
-        return _cached_pgvector_collection()
+        table_name = os.getenv("PGVECTOR_TABLE_NAME", PGVECTOR_TABLE_NAME).strip() or "document_chunks"
+        db_url = os.getenv("DATABASE_URL", DATABASE_URL).strip()
+        return _cached_pgvector_collection(table_name, db_url)
     if backend not in ("chroma", "chroma_http"):
         raise ValueError(
             f"Unsupported VECTOR_STORE_BACKEND={backend!r}. "
             "Expected 'chroma', 'chroma_http', or 'pgvector'."
         )
     host = os.getenv("CHROMA_HOST", CHROMA_HOST).strip()
-    port = int(os.getenv("CHROMA_PORT", str(CHROMA_PORT)))
+    port = int(os.getenv("CHROMA_PORT", str(CHROMA_PORT)) or str(CHROMA_PORT))
     ssl = os.getenv("CHROMA_SSL", str(CHROMA_SSL)).lower() == "true"
     token = os.getenv("CHROMA_AUTH_TOKEN", CHROMA_AUTH_TOKEN).strip()
     db_path = os.getenv("CHROMA_DB_PATH", CHROMA_DB_PATH)

@@ -1,9 +1,10 @@
 """PostgreSQL + pgvector vector store adapter matching the Chroma collection interface."""
 
+import math
 import os
 import re
 
-from psycopg2.extras import Json
+from psycopg2.extras import Json, execute_values
 
 from config import PGVECTOR_TABLE_NAME
 from db.database import get_connection, is_db_configured
@@ -19,7 +20,12 @@ def _validated_table_name() -> str:
 
 
 def _format_vector(values) -> str:
-    return "[" + ",".join(f"{float(v):.10g}" for v in values) + "]"
+    floats = [float(v) for v in values]
+    if not floats:
+        raise ValueError("Embedding vector must not be empty.")
+    if not all(math.isfinite(v) for v in floats):
+        raise ValueError("Embedding vector contains non-finite values.")
+    return "[" + ",".join(f"{v:.10g}" for v in floats) + "]"
 
 
 def _build_sql_where(where: dict | None) -> tuple[str, list]:
@@ -107,46 +113,51 @@ class PgVectorCollection:
         if not ids:
             return
         self._ensure_schema()
+        rows = []
+        for chunk_id, vec, doc_text, meta in zip(ids, embeddings, documents, metadatas):
+            meta_dict = dict(meta or {})
+            rows.append((
+                chunk_id,
+                meta_dict.get("document_id", ""),
+                meta_dict.get("document_hash"),
+                meta_dict.get("page_number"),
+                meta_dict.get("chunk_number"),
+                meta_dict.get("filename"),
+                meta_dict.get("uploaded_at"),
+                doc_text,
+                Json(meta_dict),
+                _format_vector(vec),
+            ))
+
         with get_connection() as conn:
             with conn.cursor() as cur:
-                for chunk_id, vec, doc_text, meta in zip(ids, embeddings, documents, metadatas):
-                    meta_dict = dict(meta or {})
-                    cur.execute(
-                        f"""
-                        INSERT INTO {self.table_name} (
-                            id, document_id, document_hash, page_number,
-                            chunk_number, filename, uploaded_at, content,
-                            metadata, embedding
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
-                        ON CONFLICT (id) DO UPDATE SET
-                            document_id = EXCLUDED.document_id,
-                            document_hash = EXCLUDED.document_hash,
-                            page_number = EXCLUDED.page_number,
-                            chunk_number = EXCLUDED.chunk_number,
-                            filename = EXCLUDED.filename,
-                            uploaded_at = EXCLUDED.uploaded_at,
-                            content = EXCLUDED.content,
-                            metadata = EXCLUDED.metadata,
-                            embedding = EXCLUDED.embedding;
-                        """,
-                        (
-                            chunk_id,
-                            meta_dict.get("document_id", ""),
-                            meta_dict.get("document_hash"),
-                            meta_dict.get("page_number"),
-                            meta_dict.get("chunk_number"),
-                            meta_dict.get("filename"),
-                            meta_dict.get("uploaded_at"),
-                            doc_text,
-                            Json(meta_dict),
-                            _format_vector(vec),
-                        ),
+                execute_values(
+                    cur,
+                    f"""
+                    INSERT INTO {self.table_name} (
+                        id, document_id, document_hash, page_number,
+                        chunk_number, filename, uploaded_at, content,
+                        metadata, embedding
                     )
+                    VALUES %s
+                    ON CONFLICT (id) DO UPDATE SET
+                        document_id = EXCLUDED.document_id,
+                        document_hash = EXCLUDED.document_hash,
+                        page_number = EXCLUDED.page_number,
+                        chunk_number = EXCLUDED.chunk_number,
+                        filename = EXCLUDED.filename,
+                        uploaded_at = EXCLUDED.uploaded_at,
+                        content = EXCLUDED.content,
+                        metadata = EXCLUDED.metadata,
+                        embedding = EXCLUDED.embedding;
+                    """,
+                    rows,
+                    template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)",
+                )
 
     def get(self, where=None, include=None):
         self._ensure_schema()
-        include_set = set(include or [])
+        include_set = set(["documents", "metadatas"] if include is None else include)
         where_sql, params = _build_sql_where(where)
 
         with get_connection() as conn:

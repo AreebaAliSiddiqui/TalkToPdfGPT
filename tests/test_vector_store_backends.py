@@ -80,10 +80,11 @@ def test_pgvector_collection_crud_and_query():
         yield mock_conn
 
     with patch.object(pgvector_store, "is_db_configured", return_value=True), \
-         patch.object(pgvector_store, "get_connection", fake_conn):
+         patch.object(pgvector_store, "get_connection", fake_conn), \
+         patch.object(pgvector_store, "execute_values") as mock_exec_values:
         col = pgvector_store.PgVectorCollection(table_name="test_chunks")
 
-        # add
+        # add uses batched execute_values
         col.add(
             ids=["doc1_page_1_chunk_0"],
             embeddings=[[0.1, 0.2, 0.3]],
@@ -100,16 +101,22 @@ def test_pgvector_collection_crud_and_query():
         executed_sql = "\n".join(call.args[0] for call in mock_cur.execute.call_args_list)
         assert "CREATE EXTENSION IF NOT EXISTS vector;" in executed_sql
         assert "CREATE TABLE IF NOT EXISTS test_chunks" in executed_sql
-        assert "INSERT INTO test_chunks" in executed_sql
+        mock_exec_values.assert_called_once()
+        assert "INSERT INTO test_chunks" in mock_exec_values.call_args.args[1]
 
         # count
         mock_cur.fetchone.return_value = (42,)
         assert col.count() == 42
 
-        # get with $in filter
+        # get with include=None defaults to documents + metadatas
         mock_cur.fetchall.return_value = [
             ("doc1_page_1_chunk_0", "Hello pgvector", {"document_id": "doc1", "page_number": 1})
         ]
+        got_default = col.get(where={"document_id": "doc1"})
+        assert got_default["documents"] == ["Hello pgvector"]
+        assert got_default["metadatas"] == [{"document_id": "doc1", "page_number": 1}]
+
+        # get with $in filter
         got = col.get(where={"document_id": {"$in": ["doc1", "doc2"]}}, include=["documents", "metadatas"])
         assert got["ids"] == ["doc1_page_1_chunk_0"]
         assert got["documents"] == ["Hello pgvector"]
@@ -127,6 +134,27 @@ def test_pgvector_collection_crud_and_query():
         # delete
         col.delete(where={"document_id": "doc1"})
         assert any("DELETE FROM test_chunks" in call.args[0] for call in mock_cur.execute.call_args_list)
+
+
+def test_pgvector_rejects_empty_or_non_finite_vectors():
+    with pytest.raises(ValueError, match="empty"):
+        pgvector_store._format_vector([])
+    with pytest.raises(ValueError, match="non-finite"):
+        pgvector_store._format_vector([0.1, float("nan")])
+
+
+def test_pgvector_collection_cache_respects_table_name(monkeypatch):
+    _clear_vector_caches()
+    monkeypatch.setenv("VECTOR_STORE_BACKEND", "pgvector")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
+    monkeypatch.setenv("PGVECTOR_TABLE_NAME", "chunks_a")
+    col_a = chroma_store.get_collection()
+    monkeypatch.setenv("PGVECTOR_TABLE_NAME", "chunks_b")
+    col_b = chroma_store.get_collection()
+    assert col_a.table_name == "chunks_a"
+    assert col_b.table_name == "chunks_b"
+    assert col_a is not col_b
+    _clear_vector_caches()
 
 
 def test_ready_reports_vector_store_backend(monkeypatch):
