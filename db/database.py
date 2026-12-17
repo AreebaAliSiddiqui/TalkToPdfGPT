@@ -362,12 +362,19 @@ def build_qa_cache_key(
         normalized_docs = sorted({str(d) for d in (document_ids or []) if d})
 
     normalized_question = " ".join((question or "").strip().lower().split())
+    if isinstance(json_schema, str):
+        normalized_schema = json_schema.strip() or None
+    elif json_schema is not None:
+        normalized_schema = json.dumps(json_schema, sort_keys=True, separators=(",", ":"))
+    else:
+        normalized_schema = None
+
     payload = {
         "document_ids": normalized_docs,
         "question": normalized_question,
         "persona": (persona or "general").strip().lower(),
         "compare_mode": bool(compare_mode),
-        "json_schema": json_schema.strip() if isinstance(json_schema, str) and json_schema.strip() else None,
+        "json_schema": normalized_schema,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()

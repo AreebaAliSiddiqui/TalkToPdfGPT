@@ -19,6 +19,10 @@ def test_build_qa_cache_key_normalizes_docs_and_whitespace():
     k_compare = database.build_qa_cache_key(["doc-a", "doc-b"], "what is rag?", compare_mode=True)
     assert k_compare != k1
 
+    k_schema_a = database.build_qa_cache_key(["doc-a"], "extract", json_schema={"type": "object", "a": 1})
+    k_schema_b = database.build_qa_cache_key(["doc-a"], "extract", json_schema={"type": "object", "a": 2})
+    assert k_schema_a != k_schema_b
+
 
 def test_db_qa_cache_crud_and_delete_invalidation():
     mock_cur = MagicMock()

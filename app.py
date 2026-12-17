@@ -466,6 +466,24 @@ def _prepare_search_query(question, history, target_docs):
     return question
 
 
+def _lookup_qa_cache(target_docs, question, persona, is_compare, json_schema, history):
+    """Return (cache_key, cached_entry) for standalone questions when DB is configured."""
+    if history or not is_db_configured():
+        return None, None
+    cache_key = build_qa_cache_key(
+        target_docs,
+        question,
+        persona=persona,
+        compare_mode=is_compare,
+        json_schema=json_schema,
+    )
+    try:
+        return cache_key, get_cached_qa(cache_key)
+    except Exception:
+        logger.warning("Q&A cache lookup failed", exc_info=True)
+        return cache_key, None
+
+
 @app.route("/ask", methods=["POST"])
 def ask_question():
     data = request.get_json(silent=True) or {}
@@ -479,37 +497,26 @@ def ask_question():
         return jsonify({"error": "No document selected"}), 400
 
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
-    cache_key = None
-    if not history and is_db_configured():
-        cache_key = build_qa_cache_key(
-            target_docs,
+    cache_key, cached = _lookup_qa_cache(
+        target_docs, question, persona, is_compare, json_schema, history
+    )
+    if cached:
+        conv_id = _persist_turn(
+            data,
             question,
-            persona=persona,
-            compare_mode=is_compare,
-            json_schema=json_schema,
+            cached["answer"],
+            sources=cached["sources"],
+            groundedness=cached["groundedness"],
         )
-        try:
-            cached = get_cached_qa(cache_key)
-        except Exception:
-            logger.warning("Q&A cache lookup failed", exc_info=True)
-            cached = None
-        if cached:
-            conv_id = _persist_turn(
-                data,
-                question,
-                cached["answer"],
-                sources=cached["sources"],
-                groundedness=cached["groundedness"],
-            )
-            payload = {
-                "answer": cached["answer"],
-                "sources": cached["sources"],
-                "groundedness": cached["groundedness"],
-                "cached": True,
-            }
-            if conv_id:
-                payload["conversation_id"] = conv_id
-            return jsonify(payload)
+        payload = {
+            "answer": cached["answer"],
+            "sources": cached["sources"],
+            "groundedness": cached["groundedness"],
+            "cached": True,
+        }
+        if conv_id:
+            payload["conversation_id"] = conv_id
+        return jsonify(payload)
 
     search_query = _prepare_search_query(question, history, target_docs)
 
@@ -596,25 +603,16 @@ def ask_question_stream():
         return jsonify({"error": "No document selected"}), 400
 
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
-    cache_key = None
-    if not history and is_db_configured():
-        cache_key = build_qa_cache_key(
-            target_docs,
-            question,
-            persona=persona,
-            compare_mode=is_compare,
-            json_schema=json_schema,
-        )
-        try:
-            cached = get_cached_qa(cache_key)
-        except Exception:
-            logger.warning("Q&A cache lookup failed", exc_info=True)
-            cached = None
-        if cached:
-            def cached_event_stream():
-                if cached["sources"]:
-                    yield f"data: {json.dumps({'type': 'sources', 'sources': cached['sources']})}\n\n"
-                yield f"data: {json.dumps({'type': 'token', 'text': cached['answer']})}\n\n"
+    cache_key, cached = _lookup_qa_cache(
+        target_docs, question, persona, is_compare, json_schema, history
+    )
+    if cached:
+        def cached_event_stream():
+            if cached["sources"]:
+                yield f"data: {json.dumps({'type': 'sources', 'sources': cached['sources']})}\n\n"
+            yield f"data: {json.dumps({'type': 'token', 'text': cached['answer']})}\n\n"
+            conv_id = None
+            try:
                 conv_id = _persist_turn(
                     data,
                     question,
@@ -622,23 +620,25 @@ def ask_question_stream():
                     sources=cached["sources"],
                     groundedness=cached["groundedness"],
                 )
-                done_payload = {
-                    "type": "done",
-                    "groundedness": cached["groundedness"],
-                    "cached": True,
-                }
-                if conv_id:
-                    done_payload["conversation_id"] = conv_id
-                yield f"data: {json.dumps(done_payload)}\n\n"
+            except Exception:
+                logger.warning("Failed to persist cached turn", exc_info=True)
+            done_payload = {
+                "type": "done",
+                "groundedness": cached["groundedness"],
+                "cached": True,
+            }
+            if conv_id:
+                done_payload["conversation_id"] = conv_id
+            yield f"data: {json.dumps(done_payload)}\n\n"
 
-            return Response(
-                stream_with_context(cached_event_stream()),
-                mimetype="text/event-stream",
-                headers={
-                    "Cache-Control": "no-cache",
-                    "X-Accel-Buffering": "no",
-                },
-            )
+        return Response(
+            stream_with_context(cached_event_stream()),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     search_query = _prepare_search_query(question, history, target_docs)
 
