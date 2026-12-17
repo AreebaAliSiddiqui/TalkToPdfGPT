@@ -10,6 +10,8 @@ GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2
 GEMINI_GENERATION_MODEL = os.getenv("GEMINI_GENERATION_MODEL", "gemini-3.6-flash")
 CHROMA_DB_PATH = os.getenv("CHROMA_DB_PATH", "./chroma_db")
 CHROMA_COLLECTION_NAME = os.getenv("CHROMA_COLLECTION_NAME", "documents_gemini")
+PDF_STORAGE_DIR = os.getenv("PDF_STORAGE_DIR", "./data/pdfs")
+HYBRID_SEARCH_ENABLED = os.getenv("HYBRID_SEARCH_ENABLED", "true").lower() == "true"
 
 MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 CHUNK_SIZE = 2500
@@ -20,6 +22,7 @@ MAX_RETRIEVAL_DISTANCE = float(os.getenv("MAX_RETRIEVAL_DISTANCE", "1.1"))
 MAX_HISTORY_TURNS = 6
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-insecure-secret-change-me")
 API_AUTH_TOKEN = os.getenv("API_AUTH_TOKEN", "").strip()
 RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "60"))

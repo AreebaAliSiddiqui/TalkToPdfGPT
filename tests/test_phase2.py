@@ -160,7 +160,8 @@ def test_ask_stream_endpoint():
     assert events[0]["sources"][0]["page_number"] == 3
     assert events[1] == {"type": "token", "text": "Part 1 "}
     assert events[2] == {"type": "token", "text": "Part 2"}
-    assert events[3] == {"type": "done"}
+    assert events[3]["type"] == "done"
+    assert "groundedness" in events[3]
 
 
 def test_pdf_loader_triggers_ocr_when_page_text_is_empty():

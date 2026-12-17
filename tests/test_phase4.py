@@ -29,7 +29,7 @@ def test_ready_endpoint_reports_ready_and_not_ready(monkeypatch):
     with patch("app.get_collection", return_value=mock_collection):
         resp = client.get("/ready")
     assert resp.status_code == 200
-    assert resp.get_json() == {"status": "ready", "indexed_chunks": 7}
+    assert resp.get_json() == {"status": "ready", "indexed_chunks": 7, "database": "disabled"}
 
     monkeypatch.setenv("GEMINI_API_KEY", "")
     with patch("app.get_collection", return_value=mock_collection):
