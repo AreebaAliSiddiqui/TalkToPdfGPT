@@ -31,10 +31,12 @@ from db.database import (
 )
 from generation.generator import (
     compute_groundedness,
+    detect_query_language,
     generate_answer,
     generate_answer_stream,
     generate_document_insights,
     generate_document_quiz,
+    is_cross_lingual_query,
     rewrite_query_with_history,
 )
 from pipeline.ingest import ingest_pdf
@@ -440,6 +442,27 @@ def _persist_turn(data, question, answer, sources=None, groundedness=None):
     return conv_id
 
 
+def _detect_active_document_language(target_docs):
+    doc_id = target_docs[0] if isinstance(target_docs, list) else target_docs
+    if not doc_id:
+        return None
+    try:
+        chunks = get_document_chunks(doc_id, limit=2)
+    except Exception:
+        return None
+    sample_text = " ".join(c.get("text", "") for c in (chunks or []) if isinstance(c, dict))
+    return detect_query_language(sample_text)
+
+
+def _prepare_search_query(question, history, target_docs):
+    doc_language = _detect_active_document_language(target_docs)
+    if doc_language and doc_language != "English":
+        return rewrite_query_with_history(question, history, target_language=doc_language)
+    if history or is_cross_lingual_query(question):
+        return rewrite_query_with_history(question, history)
+    return question
+
+
 @app.route("/ask", methods=["POST"])
 def ask_question():
     data = request.get_json(silent=True) or {}
@@ -452,7 +475,7 @@ def ask_question():
     if not target_docs:
         return jsonify({"error": "No document selected"}), 400
 
-    search_query = rewrite_query_with_history(question, history) if history else question
+    search_query = _prepare_search_query(question, history, target_docs)
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
 
     try:
@@ -527,7 +550,7 @@ def ask_question_stream():
     if not target_docs:
         return jsonify({"error": "No document selected"}), 400
 
-    search_query = rewrite_query_with_history(question, history) if history else question
+    search_query = _prepare_search_query(question, history, target_docs)
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
 
     try:
