@@ -15,6 +15,7 @@ from config import (
     RATE_LIMIT_WINDOW_SECONDS,
 )
 from db.database import (
+    build_qa_cache_key,
     check_db_health,
     db_delete_conversation,
     db_delete_document,
@@ -23,10 +24,12 @@ from db.database import (
     db_rename_document,
     ensure_conversation,
     get_cached_insights,
+    get_cached_qa,
     get_conversation_messages,
     is_db_configured,
     list_conversations,
     save_cached_insights,
+    save_cached_qa,
     save_message,
 )
 from generation.generator import (
@@ -475,8 +478,40 @@ def ask_question():
     if not target_docs:
         return jsonify({"error": "No document selected"}), 400
 
-    search_query = _prepare_search_query(question, history, target_docs)
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
+    cache_key = None
+    if not history and is_db_configured():
+        cache_key = build_qa_cache_key(
+            target_docs,
+            question,
+            persona=persona,
+            compare_mode=is_compare,
+            json_schema=json_schema,
+        )
+        try:
+            cached = get_cached_qa(cache_key)
+        except Exception:
+            logger.warning("Q&A cache lookup failed", exc_info=True)
+            cached = None
+        if cached:
+            conv_id = _persist_turn(
+                data,
+                question,
+                cached["answer"],
+                sources=cached["sources"],
+                groundedness=cached["groundedness"],
+            )
+            payload = {
+                "answer": cached["answer"],
+                "sources": cached["sources"],
+                "groundedness": cached["groundedness"],
+                "cached": True,
+            }
+            if conv_id:
+                payload["conversation_id"] = conv_id
+            return jsonify(payload)
+
+    search_query = _prepare_search_query(question, history, target_docs)
 
     try:
         if is_compare:
@@ -526,6 +561,16 @@ def ask_question():
 
     sources = _format_sources(retrieved_chunks)
     groundedness = compute_groundedness(retrieved_chunks, answer)
+    if cache_key and answer != NO_ANSWER_MESSAGE:
+        save_cached_qa(
+            cache_key,
+            target_docs,
+            question,
+            persona,
+            answer,
+            sources=sources,
+            groundedness=groundedness,
+        )
     conv_id = _persist_turn(data, question, answer, sources=sources, groundedness=groundedness)
 
     payload = {
@@ -550,8 +595,52 @@ def ask_question_stream():
     if not target_docs:
         return jsonify({"error": "No document selected"}), 400
 
-    search_query = _prepare_search_query(question, history, target_docs)
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
+    cache_key = None
+    if not history and is_db_configured():
+        cache_key = build_qa_cache_key(
+            target_docs,
+            question,
+            persona=persona,
+            compare_mode=is_compare,
+            json_schema=json_schema,
+        )
+        try:
+            cached = get_cached_qa(cache_key)
+        except Exception:
+            logger.warning("Q&A cache lookup failed", exc_info=True)
+            cached = None
+        if cached:
+            def cached_event_stream():
+                if cached["sources"]:
+                    yield f"data: {json.dumps({'type': 'sources', 'sources': cached['sources']})}\n\n"
+                yield f"data: {json.dumps({'type': 'token', 'text': cached['answer']})}\n\n"
+                conv_id = _persist_turn(
+                    data,
+                    question,
+                    cached["answer"],
+                    sources=cached["sources"],
+                    groundedness=cached["groundedness"],
+                )
+                done_payload = {
+                    "type": "done",
+                    "groundedness": cached["groundedness"],
+                    "cached": True,
+                }
+                if conv_id:
+                    done_payload["conversation_id"] = conv_id
+                yield f"data: {json.dumps(done_payload)}\n\n"
+
+            return Response(
+                stream_with_context(cached_event_stream()),
+                mimetype="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                },
+            )
+
+    search_query = _prepare_search_query(question, history, target_docs)
 
     try:
         if is_compare:
@@ -594,6 +683,16 @@ def ask_question_stream():
                 yield f"data: {json.dumps({'type': 'token', 'text': token})}\n\n"
             full_answer = "".join(accumulated)
             groundedness = compute_groundedness(retrieved_chunks, full_answer)
+            if cache_key and full_answer and full_answer != NO_ANSWER_MESSAGE:
+                save_cached_qa(
+                    cache_key,
+                    target_docs,
+                    question,
+                    persona,
+                    full_answer,
+                    sources=sources,
+                    groundedness=groundedness,
+                )
             conv_id = _persist_turn(data, question, full_answer, sources=sources, groundedness=groundedness)
             done_payload = {"type": "done", "groundedness": groundedness}
             if conv_id:
