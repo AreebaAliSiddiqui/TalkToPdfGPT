@@ -54,13 +54,41 @@ def delete_pdf(document_id: str) -> bool:
     return removed
 
 
-def render_pdf_page_png(document_id: str, page_number: int, dpi: int = 150) -> bytes:
-    """Render a 1-based PDF page to PNG bytes, using a disk cache for speed."""
+def _find_highlight_rects(page, query: str):
+    """Locate bounding boxes for a citation snippet, with a shorter-prefix fallback."""
+    clean = query.strip()
+    if clean.endswith("..."):
+        clean = clean[:-3].strip()
+    if not clean:
+        return []
+
+    rects = page.search_for(clean)
+    if rects:
+        return rects
+
+    # Fallback: try the first ~80 characters in case of line-wrap/whitespace differences
+    if len(clean) > 80:
+        prefix = clean[:80].rsplit(" ", 1)[0].strip()
+        if prefix:
+            rects = page.search_for(prefix)
+    return rects
+
+
+def render_pdf_page_png(
+    document_id: str,
+    page_number: int,
+    dpi: int = 150,
+    highlight: str | None = None,
+) -> bytes:
+    """Render a 1-based PDF page to PNG bytes, optionally highlighting matching text."""
     dpi = max(48, min(220, int(dpi)))
-    cache_path = _cached_page_path(document_id, page_number, dpi)
-    if os.path.exists(cache_path):
-        with open(cache_path, "rb") as cached:
-            return cached.read()
+    highlight_query = highlight.strip() if isinstance(highlight, str) else ""
+
+    if not highlight_query:
+        cache_path = _cached_page_path(document_id, page_number, dpi)
+        if os.path.exists(cache_path):
+            with open(cache_path, "rb") as cached:
+                return cached.read()
 
     path = get_pdf_path(document_id)
     if not path:
@@ -73,10 +101,26 @@ def render_pdf_page_png(document_id: str, page_number: int, dpi: int = 150) -> b
         if page_number > len(doc):
             raise IndexError(f"Page {page_number} out of range (total {len(doc)}).")
         page = doc.load_page(page_number - 1)
+
+        if highlight_query:
+            rects = _find_highlight_rects(page, highlight_query)
+            if not rects:
+                return render_pdf_page_png(document_id, page_number, dpi=dpi)
+            for rect in rects:
+                page.draw_rect(
+                    rect,
+                    color=None,
+                    fill=(1.0, 0.92, 0.23),
+                    fill_opacity=0.35,
+                    overlay=True,
+                )
+
         pix = page.get_pixmap(dpi=dpi)
         png_bytes = pix.tobytes("png")
 
-    os.makedirs(_cache_dir(), exist_ok=True)
-    with open(cache_path, "wb") as out:
-        out.write(png_bytes)
+    if not highlight_query:
+        cache_path = _cached_page_path(document_id, page_number, dpi)
+        os.makedirs(_cache_dir(), exist_ok=True)
+        with open(cache_path, "wb") as out:
+            out.write(png_bytes)
     return png_bytes

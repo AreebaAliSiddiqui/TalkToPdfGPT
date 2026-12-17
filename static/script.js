@@ -1619,7 +1619,8 @@ function renderViewerContent() {
     viewerNextBtn.disabled = viewerSourceIndex >= viewerSources.length - 1 && (!totalPages || viewerPage >= totalPages);
 
     if (viewerDocId) {
-        const nextUrl = `/documents/${encodeURIComponent(viewerDocId)}/page/${viewerPage}`;
+        const highlightParam = src.snippet ? `?highlight=${encodeURIComponent(src.snippet)}` : "";
+        const nextUrl = `/documents/${encodeURIComponent(viewerDocId)}/page/${viewerPage}${highlightParam}`;
         viewerPageImg.hidden = false;
         if (viewerPageImg.getAttribute("src") === nextUrl && viewerPageImg.complete && viewerPageImg.naturalWidth > 0) {
             viewerImgSkeleton.hidden = true;
