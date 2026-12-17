@@ -4,12 +4,15 @@ import gradio as gr
 
 from config import MAX_PDF_SIZE_BYTES
 from generation.generator import (
+    detect_query_language,
     generate_answer_stream,
+    is_cross_lingual_query,
     rewrite_query_with_history,
 )
 from pipeline.ingest import ingest_pdf
 from retrieval.retriever import retrieve
 from security import is_valid_pdf_file
+from vectorstore.chroma_store import get_document_chunks
 
 MAX_PDF_SIZE = MAX_PDF_SIZE_BYTES
 
@@ -62,11 +65,20 @@ def answer_question(question, document_id, history):
         return
 
     clean_question = question.strip()
-    search_query = (
-        rewrite_query_with_history(clean_question, history)
-        if history
-        else clean_question
-    )
+    doc_language = None
+    try:
+        sample_chunks = get_document_chunks(document_id, limit=2)
+        sample_text = " ".join(c.get("text", "") for c in (sample_chunks or []) if isinstance(c, dict))
+        doc_language = detect_query_language(sample_text)
+    except Exception:
+        doc_language = None
+
+    if doc_language and doc_language != "English":
+        search_query = rewrite_query_with_history(clean_question, history, target_language=doc_language)
+    elif history or is_cross_lingual_query(clean_question):
+        search_query = rewrite_query_with_history(clean_question, history)
+    else:
+        search_query = clean_question
 
     try:
         chunks = retrieve(search_query, document_id)

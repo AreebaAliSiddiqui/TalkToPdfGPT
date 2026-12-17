@@ -28,6 +28,87 @@ PERSONA_INSTRUCTIONS = {
 
 _CITATION_RE = re.compile(r"\[(\d+)\]")
 
+_URDU_CHARS_RE = re.compile(r"[ٹڈڑںہھئےگچپژک]")
+_ARABIC_SPECIFIC_RE = re.compile(r"[ةىأإ]")
+_ARABIC_SCRIPT_RE = re.compile(r"[\u0600-\u06FF]")
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_CJK_RE = re.compile(r"[\u4E00-\u9FFF]")
+_JAPANESE_RE = re.compile(r"[\u3040-\u30FF]")
+_KOREAN_RE = re.compile(r"[\uAC00-\uD7AF]")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+
+_LATIN_LANGUAGE_MARKERS = {
+    "Spanish": {
+        "qué", "que", "cómo", "como", "cuál", "cual", "dónde", "donde",
+        "cuándo", "cuando", "para", "sobre", "cuánto", "cuántos", "fue",
+        "el", "la", "los", "las", "del", "una", "empresa", "documento",
+        "en", "al", "pero", "este", "esta", "entre",
+    },
+    "French": {
+        "quel", "quelle", "quels", "quelles", "comment", "pourquoi", "dans",
+        "avec", "est-ce", "résumé", "est", "les", "des", "qui", "que",
+        "du", "une", "societe", "société", "revenu", "annuel",
+    },
+    "German": {
+        "wie", "warum", "welche", "welcher", "welches", "über", "und", "ist",
+        "dokument", "der", "das", "im", "ein", "eine", "jahr", "hoch",
+        "umsatz", "wurde", "nicht", "für",
+    },
+    "Portuguese": {
+        "não", "nao", "como", "qual", "quais", "onde", "quando", "sobre",
+        "para", "foi", "da", "do", "em", "uma", "receita", "empresa",
+        "documento", "anual",
+    },
+}
+
+
+def detect_query_language(query: str) -> str | None:
+    """
+    Lightweight heuristic to detect non-English query languages without external dependencies.
+    Returns the language name (e.g., 'Urdu', 'Spanish', 'Arabic/Urdu') or None if English/undetermined.
+    """
+    text = (query or "").strip()
+    if not text:
+        return None
+
+    if _JAPANESE_RE.search(text):
+        return "Japanese"
+    if _KOREAN_RE.search(text):
+        return "Korean"
+    if _CJK_RE.search(text):
+        return "Chinese"
+    if _DEVANAGARI_RE.search(text):
+        return "Hindi"
+    if _CYRILLIC_RE.search(text):
+        return "Russian"
+    if _ARABIC_SCRIPT_RE.search(text):
+        if _URDU_CHARS_RE.search(text):
+            return "Urdu"
+        if _ARABIC_SPECIFIC_RE.search(text):
+            return "Arabic"
+        return "Arabic/Urdu"
+
+    if any(ch in text for ch in "¿¡ñ"):
+        return "Spanish"
+    if any(ch in text for ch in "äöüßÄÖÜ"):
+        return "German"
+    if any(ch in text for ch in "ãõÃÕ"):
+        return "Portuguese"
+    if any(ch in text for ch in "œæçŒÆÇ"):
+        return "French"
+
+    words = set(re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", text.lower()))
+    for lang, markers in _LATIN_LANGUAGE_MARKERS.items():
+        if len(words & markers) >= 2:
+            return lang
+
+    return None
+
+
+def is_cross_lingual_query(query: str) -> bool:
+    """Return True when the query appears to be in a non-English language."""
+    return detect_query_language(query) is not None
+
 
 def _format_history(history):
     if not history:
@@ -45,22 +126,47 @@ def _format_history(history):
     return "\n".join(lines)
 
 
-def rewrite_query_with_history(query, history=None):
+def rewrite_query_with_history(query, history=None, target_language=None):
     """
-    Rewrite a follow-up question into a standalone search query using recent
-    conversation history. Falls back to the original query if history is empty
-    or rewriting fails.
+    Rewrite a follow-up or cross-language question into a standalone search query
+    in the target document language (defaulting to English) for PDF retrieval.
+    Falls back to the original query if neither history nor cross-language
+    translation is needed, or if rewriting fails.
     """
     formatted_history = _format_history(history)
-    if not formatted_history:
+    detected_lang = detect_query_language(query)
+    target_lang = target_language or "English"
+    needs_translation = (
+        (detected_lang is not None and detected_lang != target_lang)
+        or (target_language is not None and target_language != "English" and detected_lang != target_language)
+    )
+    if not formatted_history and not needs_translation:
         return query
 
     client = get_gemini_client()
+    history_block = (
+        f"CONVERSATION HISTORY:\n{formatted_history}\n\n"
+        if formatted_history
+        else ""
+    )
+    if needs_translation:
+        source_desc = (
+            "an Arabic-script language (such as Urdu or Arabic)"
+            if detected_lang == "Arabic/Urdu"
+            else (detected_lang or "English")
+        )
+        lang_instruction = (
+            f"The question is in {source_desc}. Translate it into a concise {target_lang} "
+            "search query for looking up passages in a PDF document, preserving any proper nouns or numbers. "
+        )
+    else:
+        lang_instruction = (
+            "for looking up passages in a PDF document. Resolve pronouns or references using the conversation history. "
+        )
     prompt = (
         "Rewrite the latest user question into a concise standalone search query "
-        "for looking up passages in a PDF document. Resolve pronouns or references "
-        "using the conversation history. Return ONLY the rewritten query text.\n\n"
-        f"CONVERSATION HISTORY:\n{formatted_history}\n\n"
+        f"{lang_instruction}Return ONLY the rewritten query text.\n\n"
+        f"{history_block}"
         f"LATEST QUESTION:\n{query}"
     )
 
@@ -118,12 +224,25 @@ def _build_generation_prompt(
     if persona_key == "json" and json_schema:
         schema_instruction = f"\nTARGET JSON SCHEMA:\n{json_schema}\n"
 
+    detected_lang = detect_query_language(query)
+    if detected_lang and detected_lang != "Arabic/Urdu":
+        language_instruction = (
+            f"Respond in {detected_lang} (matching the language of the USER QUESTION), "
+            "regardless of the language of the PDF CONTEXT or CONVERSATION HISTORY.\n"
+        )
+    else:
+        language_instruction = (
+            "Respond in the exact same language as the USER QUESTION, "
+            "regardless of the language of the PDF CONTEXT or CONVERSATION HISTORY.\n"
+        )
+
     return f"""
 You are Talk to PDF GPT.
 {persona_instruction}
 
 Answer the user's question using ONLY the provided PDF context.
 Use the conversation history only to understand follow-up references.
+{language_instruction}When quoting passages from the PDF, preserve the original-language quotation from the PDF context.
 
 If the answer cannot be found in the provided context,
 say that the information was not found in the PDF.

@@ -14,7 +14,7 @@ from vectorstore.chroma_store import get_collection
 
 logger = logging.getLogger(__name__)
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 def embed_query(query):
