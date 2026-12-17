@@ -320,9 +320,10 @@ def get_document_page_preview(document_id, page_number):
         dpi = int(raw_dpi)
     except ValueError:
         dpi = 150
+    highlight = request.args.get("highlight", "").strip() or None
 
     try:
-        png_bytes = render_pdf_page_png(document_id, page_number, dpi=dpi)
+        png_bytes = render_pdf_page_png(document_id, page_number, dpi=dpi, highlight=highlight)
     except FileNotFoundError:
         return jsonify({"error": "PDF file preview not available for this document."}), 404
     except IndexError as e:
