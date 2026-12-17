@@ -943,6 +943,8 @@ function handleSelectedFile(file) {
     const isPdf = lowerName.endsWith(".pdf");
     const isZip = lowerName.endsWith(".zip");
     if (!isPdf && !isZip) {
+        uploadForm.hidden = false;
+        toggleUploadBtn.setAttribute("aria-expanded", "true");
         uploadStatus.hidden = false;
         uploadStatus.className = "upload-status status-error";
         uploadStatus.textContent = "Only PDF or ZIP files are allowed.";
@@ -950,6 +952,8 @@ function handleSelectedFile(file) {
     }
     const limit = isZip ? MAX_ZIP_BYTES : MAX_PDF_BYTES;
     if (file.size > limit) {
+        uploadForm.hidden = false;
+        toggleUploadBtn.setAttribute("aria-expanded", "true");
         uploadStatus.hidden = false;
         uploadStatus.className = "upload-status status-error";
         uploadStatus.textContent = isZip

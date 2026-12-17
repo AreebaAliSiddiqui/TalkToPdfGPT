@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import posixpath
 import time
 import uuid
 import zipfile
@@ -423,24 +424,36 @@ def _handle_zip_upload(file):
                 }), 400
 
             for info in pdf_members:
-                safe_name = os.path.basename(info.filename) or "document.pdf"
+                normalized_name = info.filename.replace("\\", "/")
+                if normalized_name.startswith("__MACOSX/"):
+                    continue
+                safe_name = posixpath.basename(normalized_name) or "document.pdf"
+                if safe_name.startswith("._"):
+                    continue
                 if info.file_size > MAX_PDF_SIZE_BYTES:
                     errors.append({"filename": safe_name, "error": "Exceeds 10 MB PDF size limit."})
                     continue
 
-                total_uncompressed += info.file_size
-                if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                if total_uncompressed + info.file_size > MAX_ZIP_UNCOMPRESSED_BYTES:
                     errors.append({"filename": safe_name, "error": "ZIP uncompressed size exceeds 50 MB limit."})
                     break
 
                 member_path = os.path.join(UPLOAD_FOLDER, f"{uuid.uuid4()}.pdf")
                 try:
                     with zf.open(info, "r") as src:
-                        if not is_valid_pdf_stream(src):
+                        first_chunk = src.read(65536)
+                        if not first_chunk.startswith(b"%PDF-"):
                             errors.append({"filename": safe_name, "error": "Invalid PDF file content."})
                             continue
+
+                        bytes_written = len(first_chunk)
+                        if bytes_written > MAX_PDF_SIZE_BYTES:
+                            raise ValueError("Exceeds 10 MB PDF size limit.")
+                        if total_uncompressed + bytes_written > MAX_ZIP_UNCOMPRESSED_BYTES:
+                            raise ValueError("ZIP uncompressed size exceeds 50 MB limit.")
+
                         with open(member_path, "wb") as dst:
-                            bytes_written = 0
+                            dst.write(first_chunk)
                             while True:
                                 chunk = src.read(65536)
                                 if not chunk:
@@ -448,8 +461,11 @@ def _handle_zip_upload(file):
                                 bytes_written += len(chunk)
                                 if bytes_written > MAX_PDF_SIZE_BYTES:
                                     raise ValueError("Exceeds 10 MB PDF size limit.")
+                                if total_uncompressed + bytes_written > MAX_ZIP_UNCOMPRESSED_BYTES:
+                                    raise ValueError("ZIP uncompressed size exceeds 50 MB limit.")
                                 dst.write(chunk)
 
+                    total_uncompressed += bytes_written
                     doc_id = ingest_pdf(member_path, filename=safe_name)
                     ingested.append({"document_id": doc_id, "filename": safe_name})
                 except ValueError as e:
