@@ -30,6 +30,8 @@ from db.database import (
     save_message,
 )
 from generation.generator import (
+    DEFAULT_PLAYBOOKS,
+    audit_document_playbook,
     compute_groundedness,
     detect_query_language,
     generate_answer,
@@ -84,7 +86,7 @@ def _before_request():
         if not verify_bearer_token(request.headers.get("Authorization"), expected_token):
             return jsonify({"error": "Unauthorized"}), 401
 
-    if request.path in ("/upload", "/ask", "/ask/stream"):
+    if request.path in ("/upload", "/ask", "/ask/stream") or request.path.endswith("/audit"):
         enforce = not app.config.get("TESTING") or app.config.get("ENABLE_RATE_LIMIT_IN_TESTS")
         if enforce:
             client_ip = request.remote_addr or "unknown"
@@ -384,6 +386,114 @@ def get_document_quiz(document_id):
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
     return jsonify(quiz)
+
+
+MAX_AUDIT_RULES = 15
+MAX_AUDIT_RULE_LENGTH = 500
+MAX_AUDIT_CHUNKS = 60
+
+
+@app.route("/playbooks", methods=["GET"])
+def list_playbooks():
+    return jsonify({"playbooks": list(DEFAULT_PLAYBOOKS.values())})
+
+
+def _collect_audit_evidence(document_id: str, rules: list[str], all_chunks: list[dict]) -> tuple[list[dict], bool]:
+    """Gather retrieved per-rule chunks merged with full-document chunks up to MAX_AUDIT_CHUNKS."""
+    merged = {}
+    for rule in rules:
+        try:
+            hits = retrieve(rule, document_id, n_results=3)
+        except Exception:
+            hits = []
+        for c in hits:
+            key = (c.get("page_number", 1), c.get("chunk_number", 1))
+            merged.setdefault(key, c)
+
+    for c in all_chunks:
+        if len(merged) >= MAX_AUDIT_CHUNKS:
+            break
+        key = (c.get("page_number", 1), c.get("chunk_number", 1))
+        merged.setdefault(key, c)
+
+    complete_coverage = len(merged) >= len(all_chunks)
+    ordered = [merged[k] for k in sorted(merged.keys())]
+    return ordered, complete_coverage
+
+
+@app.route("/documents/<document_id>/audit", methods=["POST"])
+def audit_document(document_id):
+    all_chunks = get_document_chunks(document_id, limit=None)
+    if not all_chunks:
+        return jsonify({"error": "Document not found"}), 404
+
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON payload."}), 400
+
+    raw_playbook_id = data.get("playbook_id")
+    raw_rules = data.get("rules")
+
+    playbook_id = raw_playbook_id.strip() if isinstance(raw_playbook_id, str) else ""
+    playbook_name = "Custom Playbook"
+
+    if raw_rules is not None:
+        if not isinstance(raw_rules, list):
+            return jsonify({"error": "rules must be a list of rule strings."}), 400
+        rules = []
+        for item in raw_rules:
+            if not isinstance(item, str):
+                return jsonify({"error": "Each rule must be a string."}), 400
+            clean_rule = item.strip()
+            if not clean_rule:
+                continue
+            if len(clean_rule) > MAX_AUDIT_RULE_LENGTH:
+                return jsonify({
+                    "error": f"Each rule must be at most {MAX_AUDIT_RULE_LENGTH} characters."
+                }), 400
+            rules.append(clean_rule)
+        if not rules:
+            return jsonify({"error": "At least one non-empty rule is required."}), 400
+        if len(rules) > MAX_AUDIT_RULES:
+            return jsonify({
+                "error": f"At most {MAX_AUDIT_RULES} rules are allowed per audit."
+            }), 400
+        if playbook_id in DEFAULT_PLAYBOOKS:
+            playbook_name = DEFAULT_PLAYBOOKS[playbook_id]["name"]
+    elif playbook_id:
+        preset = DEFAULT_PLAYBOOKS.get(playbook_id)
+        if not preset:
+            return jsonify({"error": "Unknown playbook_id."}), 400
+        playbook_name = preset["name"]
+        rules = list(preset["rules"])
+    else:
+        preset = DEFAULT_PLAYBOOKS["msa"]
+        playbook_id = preset["id"]
+        playbook_name = preset["name"]
+        rules = list(preset["rules"])
+
+    evidence_chunks, complete_coverage = _collect_audit_evidence(document_id, rules, all_chunks)
+
+    try:
+        audit_result = audit_document_playbook(
+            rules,
+            evidence_chunks,
+            complete_coverage=complete_coverage,
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 503
+
+    return jsonify({
+        "document_id": document_id,
+        "playbook_id": playbook_id or None,
+        "playbook_name": playbook_name,
+        "summary": audit_result["summary"],
+        "results": audit_result["results"],
+    })
 
 
 @app.route("/upload", methods=["POST"])

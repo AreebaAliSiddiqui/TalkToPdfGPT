@@ -82,6 +82,7 @@ const documentList = $("document-list");
 const libraryActions = $("library-actions");
 const insightsButton = $("insights-button");
 const quizButton = $("quiz-button");
+const auditButton = $("audit-button");
 const libraryCompareBtn = $("library-compare-btn");
 
 const conversationList = $("conversation-list");
@@ -149,6 +150,12 @@ const viewerAskPassage = $("viewer-ask-passage");
 const quizModal = $("quiz-modal");
 const quizBody = $("quiz-body");
 const closeQuizModal = $("close-quiz-modal");
+const auditModal = $("audit-modal");
+const closeAuditModal = $("close-audit-modal");
+const auditPlaybookSelect = $("audit-playbook-select");
+const auditRulesInput = $("audit-rules-input");
+const runAuditBtn = $("run-audit-btn");
+const auditResults = $("audit-results");
 const confirmModal = $("confirm-modal");
 const confirmModalMessage = $("confirm-modal-message");
 const confirmCancelBtn = $("confirm-cancel-btn");
@@ -2395,6 +2402,187 @@ quizButton.addEventListener("click", async () => {
 
 closeQuizModal.addEventListener("click", () => closeLayer(quizModal));
 quizModal.addEventListener("click", (e) => { if (e.target === quizModal) closeLayer(quizModal); });
+
+let cachedPlaybooks = null;
+
+async function loadPlaybooksIfNeeded() {
+    if (cachedPlaybooks) return cachedPlaybooks;
+    let loaded = [];
+    try {
+        const resp = await fetch("/playbooks");
+        if (resp.ok) {
+            const data = await resp.json();
+            if (Array.isArray(data.playbooks)) {
+                loaded = data.playbooks;
+                cachedPlaybooks = loaded;
+            }
+        }
+    } catch {
+        // Leave cachedPlaybooks null so reopening the modal retries the fetch.
+    }
+    auditPlaybookSelect.innerHTML = "";
+    loaded.forEach((pb) => {
+        const opt = document.createElement("option");
+        opt.value = pb.id;
+        opt.textContent = pb.name;
+        auditPlaybookSelect.appendChild(opt);
+    });
+    const customOpt = document.createElement("option");
+    customOpt.value = "custom";
+    customOpt.textContent = "Custom Checklist";
+    auditPlaybookSelect.appendChild(customOpt);
+
+    if (loaded.length > 0) {
+        auditPlaybookSelect.value = loaded[0].id;
+        auditRulesInput.value = (loaded[0].rules || []).join("\n");
+    }
+    return loaded;
+}
+
+auditPlaybookSelect?.addEventListener("change", () => {
+    const selectedId = auditPlaybookSelect.value;
+    const match = (cachedPlaybooks || []).find((pb) => pb.id === selectedId);
+    if (match) {
+        auditRulesInput.value = (match.rules || []).join("\n");
+    } else if (selectedId === "custom") {
+        auditRulesInput.value = "";
+        auditRulesInput.focus();
+    }
+});
+
+auditButton?.addEventListener("click", async () => {
+    const docId = [...selectedDocumentIds][0];
+    if (!docId) return;
+    auditResults.textContent = "";
+    openLayer(auditModal, { trigger: auditButton, isModal: true });
+    await loadPlaybooksIfNeeded();
+});
+
+runAuditBtn?.addEventListener("click", async () => {
+    const docId = [...selectedDocumentIds][0];
+    if (!docId) return;
+    const rules = auditRulesInput.value
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+    if (!rules.length) {
+        auditResults.textContent = "Please enter at least one rule.";
+        return;
+    }
+
+    runAuditBtn.disabled = true;
+    auditResults.innerHTML = '<div class="skeleton-row"></div><div class="skeleton-row"></div>';
+    try {
+        const playbookId = auditPlaybookSelect.value !== "custom" ? auditPlaybookSelect.value : undefined;
+        const resp = await fetch(`/documents/${encodeURIComponent(docId)}/audit`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ playbook_id: playbookId, rules }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            auditResults.textContent = data.error || "Unable to run playbook audit.";
+            return;
+        }
+        renderAuditScorecard(docId, data);
+    } catch {
+        auditResults.textContent = "Failed to run playbook audit.";
+    } finally {
+        runAuditBtn.disabled = false;
+    }
+});
+
+function renderAuditScorecard(docId, data) {
+    auditResults.textContent = "";
+    const summary = data.summary || {};
+
+    const summaryBar = document.createElement("div");
+    summaryBar.className = "audit-summary-bar";
+    [
+        { label: "Pass", count: summary.pass || 0, cls: "status-pass" },
+        { label: "Warning", count: summary.warning || 0, cls: "status-warning" },
+        { label: "Missing", count: summary.missing || 0, cls: "status-missing" },
+        { label: "Unable to assess", count: summary.unable_to_assess || 0, cls: "status-unable" },
+    ].forEach((metric) => {
+        const pill = document.createElement("span");
+        pill.className = `audit-status-badge ${metric.cls}`;
+        pill.textContent = `${metric.label}: ${metric.count}`;
+        summaryBar.appendChild(pill);
+    });
+    auditResults.appendChild(summaryBar);
+
+    (data.results || []).forEach((item) => {
+        const card = document.createElement("div");
+        card.className = "audit-rule-card";
+
+        const header = document.createElement("div");
+        header.className = "audit-rule-header";
+
+        const title = document.createElement("strong");
+        title.textContent = item.rule || "";
+        header.appendChild(title);
+
+        const badge = document.createElement("span");
+        const statusSlug = String(item.status || "Unable to assess").toLowerCase().replace(/\s+/g, "-");
+        badge.className = `audit-status-badge status-${statusSlug === "unable-to-assess" ? "unable" : statusSlug}`;
+        badge.textContent = item.status || "Unable to assess";
+        header.appendChild(badge);
+        card.appendChild(header);
+
+        const rationale = document.createElement("p");
+        rationale.className = "audit-rationale";
+        rationale.textContent = item.rationale || "";
+        card.appendChild(rationale);
+
+        if (item.evidence_quote) {
+            const quote = document.createElement("blockquote");
+            quote.className = "audit-quote";
+            quote.textContent = item.evidence_quote;
+            card.appendChild(quote);
+        }
+
+        if (Array.isArray(item.cited_pages) && item.cited_pages.length > 0) {
+            const pagesRow = document.createElement("div");
+            pagesRow.className = "audit-pages-row";
+            item.cited_pages.forEach((pageNum) => {
+                const pageBtn = document.createElement("button");
+                pageBtn.type = "button";
+                pageBtn.className = "audit-page-chip";
+                pageBtn.textContent = `Page ${pageNum}`;
+                pageBtn.addEventListener("click", () => {
+                    closeLayer(auditModal);
+                    openSourceViewer(
+                        [{ document_id: docId, page_number: pageNum, snippet: item.evidence_quote || "" }],
+                        0,
+                        "page",
+                        pageBtn
+                    );
+                });
+                pagesRow.appendChild(pageBtn);
+            });
+            card.appendChild(pagesRow);
+        }
+
+        if (item.suggested_redline) {
+            const redlineWrap = document.createElement("div");
+            redlineWrap.className = "audit-redline-box";
+            const redlineLabel = document.createElement("span");
+            redlineLabel.className = "audit-redline-label";
+            redlineLabel.textContent = "Suggested Redline:";
+            const redlineText = document.createElement("p");
+            redlineText.className = "audit-redline-text";
+            redlineText.textContent = item.suggested_redline;
+            redlineWrap.appendChild(redlineLabel);
+            redlineWrap.appendChild(redlineText);
+            card.appendChild(redlineWrap);
+        }
+
+        auditResults.appendChild(card);
+    });
+}
+
+closeAuditModal?.addEventListener("click", () => closeLayer(auditModal));
+auditModal?.addEventListener("click", (e) => { if (e.target === auditModal) closeLayer(auditModal); });
 
 libraryCompareBtn.addEventListener("click", () => {
     compareModeCheckbox.checked = true;

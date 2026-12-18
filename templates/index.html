@@ -282,6 +282,7 @@
                     <div id="library-actions" class="library-actions-bar" hidden>
                         <button type="button" id="insights-button" class="secondary-button">Executive Brief</button>
                         <button type="button" id="quiz-button" class="secondary-button">Quiz Me</button>
+                        <button type="button" id="audit-button" class="secondary-button">Audit Playbook</button>
                         <button type="button" id="library-compare-btn" class="secondary-button" hidden>Compare</button>
                     </div>
                 </section>
@@ -500,6 +501,28 @@
             <button type="button" id="close-quiz-modal" class="icon-close-btn" aria-label="Close quiz">×</button>
         </div>
         <div id="quiz-body" class="modal-body quiz-body"></div>
+    </div>
+</div>
+
+<!-- Contract & Compliance Playbook Audit Modal -->
+<div id="audit-modal" class="modal-backdrop" hidden>
+    <div class="modal-card audit-modal-card" role="dialog" aria-modal="true" aria-labelledby="audit-modal-title">
+        <div class="modal-header">
+            <h3 id="audit-modal-title">Contract &amp; Compliance Playbook Auditor</h3>
+            <button type="button" id="close-audit-modal" class="icon-close-btn" aria-label="Close playbook auditor">×</button>
+        </div>
+        <div class="modal-body audit-body">
+            <div class="audit-controls">
+                <label class="audit-label" for="audit-playbook-select">Playbook preset</label>
+                <select id="audit-playbook-select" class="audit-select"></select>
+                <label class="audit-label" for="audit-rules-input">Checklist rules (one per line, max 15)</label>
+                <textarea id="audit-rules-input" class="audit-rules-input" rows="5" placeholder="Enter custom compliance or contract rules, one per line..."></textarea>
+                <div class="audit-actions-row">
+                    <button type="button" id="run-audit-btn" class="primary-button">Run Audit</button>
+                </div>
+            </div>
+            <div id="audit-results" class="audit-results"></div>
+        </div>
     </div>
 </div>
 
