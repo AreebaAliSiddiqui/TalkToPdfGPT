@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import hashlib
 import json
 import logging
 import os
@@ -104,6 +105,22 @@ def init_db() -> bool:
         insights_json JSONB NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS qa_cache (
+        cache_key TEXT PRIMARY KEY,
+        document_ids JSONB NOT NULL,
+        question TEXT NOT NULL,
+        persona TEXT NOT NULL DEFAULT 'general',
+        answer TEXT NOT NULL,
+        sources_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        groundedness_json JSONB,
+        hit_count INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        last_hit_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_qa_cache_doc_ids
+        ON qa_cache USING GIN (document_ids);
     """
 
     with get_connection() as conn:
@@ -168,6 +185,10 @@ def db_delete_document(document_id: str) -> bool:
     _ensure_schema()
     with get_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM qa_cache WHERE document_ids @> %s::jsonb",
+                (json.dumps([document_id]),),
+            )
             cur.execute("DELETE FROM documents WHERE document_id = %s", (document_id,))
             return cur.rowcount > 0
 
@@ -325,3 +346,106 @@ def save_cached_insights(document_id: str, insights: dict) -> None:
                 cur.execute(sql, (document_id, json.dumps(insights)))
     except Exception:
         logger.warning("Skipping insights cache for %s (document not in DB)", document_id, exc_info=True)
+
+
+def build_qa_cache_key(
+    document_ids,
+    question: str,
+    persona: str = "general",
+    compare_mode: bool = False,
+    json_schema: str | None = None,
+) -> str:
+    """Build a deterministic SHA-256 key for standalone Q&A cache lookups."""
+    if isinstance(document_ids, str):
+        normalized_docs = [document_ids] if document_ids else []
+    else:
+        normalized_docs = sorted({str(d) for d in (document_ids or []) if d})
+
+    normalized_question = " ".join((question or "").strip().lower().split())
+    if isinstance(json_schema, str):
+        normalized_schema = json_schema.strip() or None
+    elif json_schema is not None:
+        normalized_schema = json.dumps(json_schema, sort_keys=True, separators=(",", ":"))
+    else:
+        normalized_schema = None
+
+    payload = {
+        "document_ids": normalized_docs,
+        "question": normalized_question,
+        "persona": (persona or "general").strip().lower(),
+        "compare_mode": bool(compare_mode),
+        "json_schema": normalized_schema,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def get_cached_qa(cache_key: str) -> dict | None:
+    if not is_db_configured() or not cache_key:
+        return None
+    _ensure_schema()
+    sql = """
+    UPDATE qa_cache
+    SET hit_count = hit_count + 1,
+        last_hit_at = NOW()
+    WHERE cache_key = %s
+    RETURNING answer, sources_json, groundedness_json;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, (cache_key,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            return {
+                "answer": row["answer"],
+                "sources": row["sources_json"] or [],
+                "groundedness": row["groundedness_json"],
+            }
+
+
+def save_cached_qa(
+    cache_key: str,
+    document_ids,
+    question: str,
+    persona: str,
+    answer: str,
+    sources: list | None = None,
+    groundedness: dict | None = None,
+) -> None:
+    if not is_db_configured() or not cache_key or not answer:
+        return
+    _ensure_schema()
+    if isinstance(document_ids, str):
+        normalized_docs = [document_ids] if document_ids else []
+    else:
+        normalized_docs = sorted({str(d) for d in (document_ids or []) if d})
+
+    sql = """
+    INSERT INTO qa_cache (
+        cache_key, document_ids, question, persona, answer, sources_json, groundedness_json
+    )
+    VALUES (%s, %s::jsonb, %s, %s, %s, %s::jsonb, %s::jsonb)
+    ON CONFLICT (cache_key) DO UPDATE SET
+        answer = EXCLUDED.answer,
+        sources_json = EXCLUDED.sources_json,
+        groundedness_json = EXCLUDED.groundedness_json,
+        last_hit_at = NOW();
+    """
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql,
+                    (
+                        cache_key,
+                        json.dumps(normalized_docs),
+                        question,
+                        (persona or "general").strip().lower(),
+                        answer,
+                        json.dumps(sources or []),
+                        json.dumps(groundedness) if groundedness is not None else None,
+                    ),
+                )
+    except Exception:
+        logger.warning("Skipping Q&A cache write for key %s", cache_key, exc_info=True)
