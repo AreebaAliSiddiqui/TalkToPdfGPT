@@ -1,30 +1,94 @@
 from datetime import datetime
 from functools import lru_cache
+import os
 
 import chromadb
 
-from config import CHROMA_COLLECTION_NAME, CHROMA_DB_PATH
+from config import (
+    CHROMA_AUTH_TOKEN,
+    CHROMA_COLLECTION_NAME,
+    CHROMA_DB_PATH,
+    CHROMA_HOST,
+    CHROMA_PORT,
+    CHROMA_SSL,
+    DATABASE_URL,
+    PGVECTOR_TABLE_NAME,
+    VECTOR_STORE_BACKEND,
+)
 from storage.pdf_store import delete_pdf
 
 
-@lru_cache(maxsize=1)
+def get_vector_store_backend() -> str:
+    """Return the configured vector store backend ('chroma', 'chroma_http', or 'pgvector')."""
+    backend = os.getenv("VECTOR_STORE_BACKEND", VECTOR_STORE_BACKEND).strip().lower()
+    if backend in ("http", "remote", "remote_chroma"):
+        return "chroma_http"
+    return backend or "chroma"
+
+
+@lru_cache(maxsize=4)
+def _cached_chroma_client(backend: str, host: str, port: int, ssl: bool, token: str, db_path: str):
+    if backend == "chroma_http":
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        return chromadb.HttpClient(host=host, port=port, ssl=ssl, headers=headers)
+    if backend != "chroma":
+        raise ValueError(
+            f"Unsupported VECTOR_STORE_BACKEND={backend!r}. "
+            "Expected 'chroma', 'chroma_http', or 'pgvector'."
+        )
+    return chromadb.PersistentClient(path=db_path)
+
+
 def get_chroma_client():
-    """Return a lazily initialized persistent Chroma client."""
-    return chromadb.PersistentClient(path=CHROMA_DB_PATH)
+    """Return a lazily initialized local PersistentClient or remote HttpClient."""
+    backend = get_vector_store_backend()
+    host = os.getenv("CHROMA_HOST", CHROMA_HOST).strip()
+    port = int(os.getenv("CHROMA_PORT", str(CHROMA_PORT)) or str(CHROMA_PORT))
+    ssl = os.getenv("CHROMA_SSL", str(CHROMA_SSL)).lower() == "true"
+    token = os.getenv("CHROMA_AUTH_TOKEN", CHROMA_AUTH_TOKEN).strip()
+    db_path = os.getenv("CHROMA_DB_PATH", CHROMA_DB_PATH)
+    return _cached_chroma_client(backend, host, port, ssl, token, db_path)
 
 
-@lru_cache(maxsize=1)
-def get_collection():
-    """Return the lazily initialized Chroma collection for PDF chunks."""
-    client = get_chroma_client()
+@lru_cache(maxsize=4)
+def _cached_pgvector_collection(table_name: str, _db_url: str):
+    from vectorstore.pgvector_store import PgVectorCollection
+
+    return PgVectorCollection(table_name=table_name)
+
+
+@lru_cache(maxsize=4)
+def _cached_chroma_collection(backend: str, host: str, port: int, ssl: bool, token: str, db_path: str, collection_name: str):
+    client = _cached_chroma_client(backend, host, port, ssl, token, db_path)
     return client.get_or_create_collection(
-        name=CHROMA_COLLECTION_NAME,
+        name=collection_name,
         embedding_function=None,
         metadata={
             "description": "Talk to PDF GPT documents",
             "created": str(datetime.now()),
         },
     )
+
+
+def get_collection():
+    """Return the lazily initialized vector collection (local Chroma, remote Chroma, or pgvector)."""
+    backend = get_vector_store_backend()
+    if backend == "pgvector":
+        table_name = os.getenv("PGVECTOR_TABLE_NAME", PGVECTOR_TABLE_NAME).strip() or "document_chunks"
+        db_url = os.getenv("DATABASE_URL", DATABASE_URL).strip()
+        return _cached_pgvector_collection(table_name, db_url)
+    if backend not in ("chroma", "chroma_http"):
+        raise ValueError(
+            f"Unsupported VECTOR_STORE_BACKEND={backend!r}. "
+            "Expected 'chroma', 'chroma_http', or 'pgvector'."
+        )
+    host = os.getenv("CHROMA_HOST", CHROMA_HOST).strip()
+    port = int(os.getenv("CHROMA_PORT", str(CHROMA_PORT)) or str(CHROMA_PORT))
+    ssl = os.getenv("CHROMA_SSL", str(CHROMA_SSL)).lower() == "true"
+    token = os.getenv("CHROMA_AUTH_TOKEN", CHROMA_AUTH_TOKEN).strip()
+    db_path = os.getenv("CHROMA_DB_PATH", CHROMA_DB_PATH)
+    collection_name = os.getenv("CHROMA_COLLECTION_NAME", CHROMA_COLLECTION_NAME)
+    return _cached_chroma_collection(backend, host, port, ssl, token, db_path, collection_name)
 
 
 def find_document_by_hash(document_hash):

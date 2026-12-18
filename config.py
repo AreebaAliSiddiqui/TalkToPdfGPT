@@ -10,6 +10,12 @@ GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2
 GEMINI_GENERATION_MODEL = os.getenv("GEMINI_GENERATION_MODEL", "gemini-3.6-flash")
 CHROMA_DB_PATH = os.getenv("CHROMA_DB_PATH", "./chroma_db")
 CHROMA_COLLECTION_NAME = os.getenv("CHROMA_COLLECTION_NAME", "documents_gemini")
+VECTOR_STORE_BACKEND = os.getenv("VECTOR_STORE_BACKEND", "chroma").strip().lower()
+CHROMA_HOST = os.getenv("CHROMA_HOST", "localhost").strip()
+CHROMA_PORT = int(os.getenv("CHROMA_PORT", "8000") or "8000")
+CHROMA_SSL = os.getenv("CHROMA_SSL", "false").lower() == "true"
+CHROMA_AUTH_TOKEN = os.getenv("CHROMA_AUTH_TOKEN", "").strip()
+PGVECTOR_TABLE_NAME = os.getenv("PGVECTOR_TABLE_NAME", "document_chunks").strip()
 PDF_STORAGE_DIR = os.getenv("PDF_STORAGE_DIR", "./data/pdfs")
 HYBRID_SEARCH_ENABLED = os.getenv("HYBRID_SEARCH_ENABLED", "true").lower() == "true"
 

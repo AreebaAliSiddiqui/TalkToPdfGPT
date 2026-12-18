@@ -47,6 +47,7 @@ from vectorstore.chroma_store import (
     delete_document,
     get_collection,
     get_document_chunks,
+    get_vector_store_backend,
     list_documents,
 )
 
@@ -192,11 +193,16 @@ def health():
 @app.route("/ready", methods=["GET"])
 def ready():
     has_api_key = bool(os.getenv("GEMINI_API_KEY", "").strip())
+    vector_backend = get_vector_store_backend()
     try:
         chunk_count = get_collection().count()
     except Exception:
-        logger.exception("Readiness check failed: vector store unreachable")
-        return jsonify({"status": "not_ready", "reason": "vector_store_unavailable"}), 503
+        logger.exception("Readiness check failed: vector store (%s) unreachable", vector_backend)
+        return jsonify({
+            "status": "not_ready",
+            "reason": "vector_store_unavailable",
+            "vector_store": vector_backend,
+        }), 503
 
     db_status = "disabled"
     if is_db_configured():
@@ -205,12 +211,26 @@ def ready():
             db_status = "connected"
         except Exception:
             logger.exception("Readiness check failed: database unreachable")
-            return jsonify({"status": "not_ready", "reason": "database_unavailable"}), 503
+            return jsonify({
+                "status": "not_ready",
+                "reason": "database_unavailable",
+                "vector_store": vector_backend,
+            }), 503
 
     if not has_api_key:
-        return jsonify({"status": "not_ready", "reason": "missing_api_key", "database": db_status}), 503
+        return jsonify({
+            "status": "not_ready",
+            "reason": "missing_api_key",
+            "database": db_status,
+            "vector_store": vector_backend,
+        }), 503
 
-    return jsonify({"status": "ready", "indexed_chunks": chunk_count, "database": db_status}), 200
+    return jsonify({
+        "status": "ready",
+        "indexed_chunks": chunk_count,
+        "database": db_status,
+        "vector_store": vector_backend,
+    }), 200
 
 
 @app.route("/documents", methods=["GET"])
