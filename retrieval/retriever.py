@@ -36,7 +36,7 @@ def embed_query(query):
         ) from e
 
 
-def _build_where_filter(document_id):
+def _build_document_filter(document_id):
     if isinstance(document_id, (list, tuple, set)):
         doc_ids = [doc_id for doc_id in document_id if doc_id]
         if not doc_ids:
@@ -45,6 +45,15 @@ def _build_where_filter(document_id):
             return {"document_id": doc_ids[0]}
         return {"document_id": {"$in": doc_ids}}
     return {"document_id": document_id} if document_id else None
+
+
+def _build_where_filter(document_id, owner_id=None):
+    doc_filter = _build_document_filter(document_id)
+    if not doc_filter:
+        return None
+    if owner_id is None:
+        return doc_filter
+    return {"$and": [doc_filter, {"owner_id": owner_id}]}
 
 
 def _tokenize(text: str) -> list[str]:
@@ -98,12 +107,13 @@ def retrieve(
     n_results=DEFAULT_TOP_K,
     max_distance=MAX_RETRIEVAL_DISTANCE,
     hybrid=HYBRID_SEARCH_ENABLED,
+    owner_id=None,
 ):
     """
     Embeds the user's query and retrieves the most relevant chunks from the active
     document(s) using dense vector similarity, optionally fused with BM25 via RRF.
     """
-    where_filter = _build_where_filter(document_id)
+    where_filter = _build_where_filter(document_id, owner_id=owner_id)
     if not where_filter or not query or not query.strip():
         return []
 
@@ -182,6 +192,7 @@ def retrieve_per_document(
     document_ids,
     n_results_per_doc=3,
     max_distance=MAX_RETRIEVAL_DISTANCE,
+    owner_id=None,
 ):
     """Retrieve balanced chunks from each selected document for cross-document comparison."""
     combined = []
@@ -192,6 +203,7 @@ def retrieve_per_document(
                 doc_id,
                 n_results=n_results_per_doc,
                 max_distance=max_distance,
+                owner_id=owner_id,
             )
         )
     return combined

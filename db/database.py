@@ -77,7 +77,8 @@ def init_db() -> bool:
     CREATE TABLE IF NOT EXISTS documents (
         document_id TEXT PRIMARY KEY,
         filename TEXT NOT NULL,
-        document_hash TEXT UNIQUE NOT NULL,
+        document_hash TEXT NOT NULL,
+        owner_id TEXT,
         page_count INTEGER NOT NULL DEFAULT 0,
         chunk_count INTEGER NOT NULL DEFAULT 0,
         uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -86,6 +87,7 @@ def init_db() -> bool:
     CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY,
         title TEXT,
+        owner_id TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
@@ -121,6 +123,22 @@ def init_db() -> bool:
 
     CREATE INDEX IF NOT EXISTS idx_qa_cache_doc_ids
         ON qa_cache USING GIN (document_ids);
+
+    CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- Per-user ownership migration for databases created before owner_id existed.
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_id TEXT;
+    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS owner_id TEXT;
+    ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_document_hash_key;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_owner_hash
+        ON documents (COALESCE(owner_id, ''), document_hash);
+    CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents (owner_id);
+    CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations (owner_id);
     """
 
     with get_connection() as conn:
@@ -146,13 +164,20 @@ def check_db_health() -> bool:
             return cur.fetchone()[0] == 1
 
 
-def upsert_document(document_id: str, filename: str, document_hash: str, page_count: int, chunk_count: int) -> None:
+def upsert_document(
+    document_id: str,
+    filename: str,
+    document_hash: str,
+    page_count: int,
+    chunk_count: int,
+    owner_id: str | None = None,
+) -> None:
     if not is_db_configured():
         return
     _ensure_schema()
     sql = """
-    INSERT INTO documents (document_id, filename, document_hash, page_count, chunk_count)
-    VALUES (%s, %s, %s, %s, %s)
+    INSERT INTO documents (document_id, filename, document_hash, page_count, chunk_count, owner_id)
+    VALUES (%s, %s, %s, %s, %s, %s)
     ON CONFLICT (document_id) DO UPDATE SET
         filename = EXCLUDED.filename,
         page_count = EXCLUDED.page_count,
@@ -160,37 +185,52 @@ def upsert_document(document_id: str, filename: str, document_hash: str, page_co
     """
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, (document_id, filename, document_hash, page_count, chunk_count))
+            cur.execute(sql, (document_id, filename, document_hash, page_count, chunk_count, owner_id))
 
 
-def db_list_documents() -> list[dict]:
+def _owner_clause(owner_id: str | None, column: str = "owner_id") -> tuple[str, tuple]:
+    """Return an SQL AND-clause scoping rows to owner_id (empty when unscoped)."""
+    if owner_id is None:
+        return "", ()
+    return f" AND {column} = %s", (owner_id,)
+
+
+def db_list_documents(owner_id: str | None = None) -> list[dict]:
     if not is_db_configured():
         return []
     _ensure_schema()
-    sql = """
+    owner_sql, owner_params = _owner_clause(owner_id)
+    sql = f"""
     SELECT document_id, filename, page_count, chunk_count,
            to_char(uploaded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS uploaded_at
     FROM documents
+    WHERE TRUE{owner_sql}
     ORDER BY uploaded_at DESC;
     """
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(sql)
+            cur.execute(sql, owner_params)
             return [dict(row) for row in cur.fetchall()]
 
 
-def db_delete_document(document_id: str) -> bool:
+def db_delete_document(document_id: str, owner_id: str | None = None) -> bool:
     if not is_db_configured():
         return False
     _ensure_schema()
+    owner_sql, owner_params = _owner_clause(owner_id)
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "DELETE FROM qa_cache WHERE document_ids @> %s::jsonb",
-                (json.dumps([document_id]),),
+                f"DELETE FROM documents WHERE document_id = %s{owner_sql}",
+                (document_id, *owner_params),
             )
-            cur.execute("DELETE FROM documents WHERE document_id = %s", (document_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+            if deleted or owner_id is None:
+                cur.execute(
+                    "DELETE FROM qa_cache WHERE document_ids @> %s::jsonb",
+                    (json.dumps([document_id]),),
+                )
+            return deleted
 
 
 def db_document_exists(document_id: str) -> bool:
@@ -203,33 +243,77 @@ def db_document_exists(document_id: str) -> bool:
             return cur.fetchone() is not None
 
 
-def db_rename_document(document_id: str, new_filename: str) -> bool:
+def db_rename_document(document_id: str, new_filename: str, owner_id: str | None = None) -> bool:
     if not is_db_configured():
         return False
     _ensure_schema()
+    owner_sql, owner_params = _owner_clause(owner_id)
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE documents SET filename = %s WHERE document_id = %s",
-                (new_filename, document_id),
+                f"UPDATE documents SET filename = %s WHERE document_id = %s{owner_sql}",
+                (new_filename, document_id, *owner_params),
             )
             return cur.rowcount > 0
 
 
-def ensure_conversation(conversation_id: str | None = None, title: str | None = None) -> str:
+def ensure_conversation(
+    conversation_id: str | None = None,
+    title: str | None = None,
+    owner_id: str | None = None,
+) -> str:
+    """Create or touch a conversation and return its id.
+
+    When owner_id is given, a conversation id that belongs to another user is
+    never reused: a fresh conversation is created for the caller instead.
+    """
     conv_id = conversation_id or str(uuid.uuid4())
     if not is_db_configured():
         return conv_id
     _ensure_schema()
+    if owner_id is None:
+        sql = """
+        INSERT INTO conversations (id, title)
+        VALUES (%s, %s)
+        ON CONFLICT (id) DO UPDATE SET updated_at = NOW();
+        """
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, (conv_id, title))
+        return conv_id
+
     sql = """
-    INSERT INTO conversations (id, title)
-    VALUES (%s, %s)
-    ON CONFLICT (id) DO UPDATE SET updated_at = NOW();
+    INSERT INTO conversations (id, title, owner_id)
+    VALUES (%s, %s, %s)
+    ON CONFLICT (id) DO UPDATE SET updated_at = NOW()
+    WHERE conversations.owner_id = EXCLUDED.owner_id
+    RETURNING id;
     """
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, (conv_id, title))
+            cur.execute(sql, (conv_id, title, owner_id))
+            if cur.fetchone() is None:
+                conv_id = str(uuid.uuid4())
+                cur.execute(
+                    "INSERT INTO conversations (id, title, owner_id) VALUES (%s, %s, %s)",
+                    (conv_id, title, owner_id),
+                )
     return conv_id
+
+
+def conversation_belongs_to(conversation_id: str, owner_id: str | None) -> bool:
+    """Return True if the conversation exists and is owned by owner_id (any owner when None)."""
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    owner_sql, owner_params = _owner_clause(owner_id)
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT 1 FROM conversations WHERE id = %s{owner_sql}",
+                (conversation_id, *owner_params),
+            )
+            return cur.fetchone() is not None
 
 
 def save_message(
@@ -260,20 +344,22 @@ def save_message(
             )
 
 
-def list_conversations(limit: int = 20) -> list[dict]:
+def list_conversations(limit: int = 20, owner_id: str | None = None) -> list[dict]:
     if not is_db_configured():
         return []
     _ensure_schema()
-    sql = """
+    owner_sql, owner_params = _owner_clause(owner_id)
+    sql = f"""
     SELECT id, title,
            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
     FROM conversations
+    WHERE TRUE{owner_sql}
     ORDER BY updated_at DESC
     LIMIT %s;
     """
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(sql, (limit,))
+            cur.execute(sql, (*owner_params, limit))
             return [dict(row) for row in cur.fetchall()]
 
 
@@ -294,25 +380,30 @@ def get_conversation_messages(conversation_id: str) -> list[dict]:
             return [dict(row) for row in cur.fetchall()]
 
 
-def db_delete_conversation(conversation_id: str) -> bool:
+def db_delete_conversation(conversation_id: str, owner_id: str | None = None) -> bool:
     if not is_db_configured():
         return False
     _ensure_schema()
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM conversations WHERE id = %s", (conversation_id,))
-            return cur.rowcount > 0
-
-
-def db_rename_conversation(conversation_id: str, new_title: str) -> bool:
-    if not is_db_configured():
-        return False
-    _ensure_schema()
+    owner_sql, owner_params = _owner_clause(owner_id)
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE conversations SET title = %s, updated_at = NOW() WHERE id = %s",
-                (new_title, conversation_id),
+                f"DELETE FROM conversations WHERE id = %s{owner_sql}",
+                (conversation_id, *owner_params),
+            )
+            return cur.rowcount > 0
+
+
+def db_rename_conversation(conversation_id: str, new_title: str, owner_id: str | None = None) -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    owner_sql, owner_params = _owner_clause(owner_id)
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE conversations SET title = %s, updated_at = NOW() WHERE id = %s{owner_sql}",
+                (new_title, conversation_id, *owner_params),
             )
             return cur.rowcount > 0
 
@@ -449,3 +540,50 @@ def save_cached_qa(
                 )
     except Exception:
         logger.warning("Skipping Q&A cache write for key %s", cache_key, exc_info=True)
+
+
+def create_user(username: str, password_hash: str) -> dict | None:
+    """Insert a new user. Returns {'id', 'username'} or None if the username is taken."""
+    if not is_db_configured():
+        raise RuntimeError("DATABASE_URL is required for user accounts.")
+    _ensure_schema()
+    user_id = str(uuid.uuid4())
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO users (id, username, password_hash)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (username) DO NOTHING
+                RETURNING id;
+                """,
+                (user_id, username, password_hash),
+            )
+            if cur.fetchone() is None:
+                return None
+    return {"id": user_id, "username": username}
+
+
+def get_user_by_username(username: str) -> dict | None:
+    if not is_db_configured():
+        return None
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT id, username, password_hash FROM users WHERE username = %s",
+                (username,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def get_user_by_id(user_id: str) -> dict | None:
+    if not is_db_configured():
+        return None
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, username FROM users WHERE id = %s", (user_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None

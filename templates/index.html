@@ -15,7 +15,7 @@
             document.documentElement.setAttribute("data-theme-pref", pref);
         })();
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='11') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='12') }}">
 </head>
 <body>
 <a class="skip-link" href="#question">Skip to chat</a>
@@ -125,6 +125,14 @@
                     <button type="button" id="export-print-btn" class="menu-item" role="menuitem">Print / Save as PDF</button>
                 </div>
             </div>
+
+            {% if auth_enabled and current_user %}
+            <!-- Signed-in user -->
+            <div class="user-chip" title="Signed in as {{ current_user.username }}">
+                <span class="user-chip-name">{{ current_user.username }}</span>
+                <button type="button" id="logout-btn" class="ghost-btn" aria-label="Sign out">Sign out</button>
+            </div>
+            {% endif %}
 
             <!-- Header Overflow Menu (Clear, etc.) -->
             <div class="popover-anchor">
@@ -540,6 +548,6 @@
 <!-- Toast Region -->
 <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-<script src="{{ url_for('static', filename='script.js', v='15') }}"></script>
+<script src="{{ url_for('static', filename='script.js', v='16') }}"></script>
 </body>
 </html>

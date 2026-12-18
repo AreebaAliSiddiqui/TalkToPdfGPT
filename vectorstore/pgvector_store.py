@@ -35,7 +35,13 @@ def _build_sql_where(where: dict | None) -> tuple[str, list]:
     clauses = []
     params = []
     for key, value in where.items():
-        if key == "document_id":
+        if key == "$and":
+            for sub in value or []:
+                sub_sql, sub_params = _build_sql_where(sub)
+                if sub_sql:
+                    clauses.append("(" + sub_sql[len("WHERE "):] + ")")
+                    params.extend(sub_params)
+        elif key == "document_id":
             if isinstance(value, dict) and "$in" in value:
                 doc_ids = [d for d in (value.get("$in") or []) if d]
                 if not doc_ids:

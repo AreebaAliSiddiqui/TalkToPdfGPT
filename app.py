@@ -6,10 +6,22 @@ import time
 import uuid
 import zipfile
 
-from flask import Flask, Response, g, jsonify, render_template, request, stream_with_context
+from flask import Flask, Response, g, jsonify, redirect, render_template, request, stream_with_context, url_for
 
+from auth import (
+    AuthError,
+    authenticate,
+    current_owner_id,
+    is_auth_enabled,
+    issue_token,
+    login_session,
+    logout_session,
+    register_user,
+    resolve_current_user,
+)
 from config import (
     API_AUTH_TOKEN,
+    AUTH_ENABLED,
     FLASK_SECRET_KEY,
     LOG_LEVEL,
     MAX_PDF_SIZE_BYTES,
@@ -19,6 +31,7 @@ from config import (
 from db.database import (
     build_qa_cache_key,
     check_db_health,
+    conversation_belongs_to,
     db_delete_conversation,
     db_delete_document,
     db_list_documents,
@@ -50,6 +63,7 @@ from security import SlidingWindowRateLimiter, is_valid_pdf_stream, verify_beare
 from storage.pdf_store import render_pdf_page_png
 from vectorstore.chroma_store import (
     delete_document,
+    document_belongs_to,
     get_collection,
     get_document_chunks,
     get_vector_store_backend,
@@ -67,6 +81,10 @@ app.secret_key = FLASK_SECRET_KEY
 app.config["MAX_CONTENT_LENGTH"] = MAX_PDF_SIZE_BYTES
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+app.config["AUTH_ENABLED"] = AUTH_ENABLED
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
 
 rate_limiter = SlidingWindowRateLimiter(
     max_requests=RATE_LIMIT_REQUESTS,
@@ -78,7 +96,11 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF."
 
-_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents")
+_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations")
+_RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream", "/auth/login", "/auth/register")
+
+if AUTH_ENABLED and not is_db_configured():
+    logger.error("AUTH_ENABLED=true but DATABASE_URL is not set; protected routes will return 503.")
 
 
 @app.before_request
@@ -86,11 +108,17 @@ def _before_request():
     g.request_start = time.monotonic()
 
     if request.path.startswith(_PROTECTED_PREFIXES):
-        expected_token = app.config.get("API_AUTH_TOKEN", API_AUTH_TOKEN)
-        if not verify_bearer_token(request.headers.get("Authorization"), expected_token):
-            return jsonify({"error": "Unauthorized"}), 401
+        if is_auth_enabled():
+            if not is_db_configured():
+                return jsonify({"error": "User authentication requires DATABASE_URL."}), 503
+            if resolve_current_user() is None:
+                return jsonify({"error": "Unauthorized"}), 401
+        else:
+            expected_token = app.config.get("API_AUTH_TOKEN", API_AUTH_TOKEN)
+            if not verify_bearer_token(request.headers.get("Authorization"), expected_token):
+                return jsonify({"error": "Unauthorized"}), 401
 
-    if request.path in ("/upload", "/ask", "/ask/stream"):
+    if request.path in _RATE_LIMITED_PATHS:
         enforce = not app.config.get("TESTING") or app.config.get("ENABLE_RATE_LIMIT_IN_TESTS")
         if enforce:
             client_ip = request.remote_addr or "unknown"
@@ -158,6 +186,28 @@ def _parse_ask_options(data):
     return persona, compare_mode, json_schema
 
 
+def _owner_kwargs():
+    """Keyword args that scope a data-layer call to the current user (empty when auth is off)."""
+    owner_id = current_owner_id()
+    return {"owner_id": owner_id} if owner_id is not None else {}
+
+
+def _deny_unowned_documents(document_ids):
+    """Return a 404 response if any requested document is not owned by the current user."""
+    owner_id = current_owner_id()
+    if owner_id is None:
+        return None
+    ids = [document_ids] if isinstance(document_ids, str) else list(document_ids or [])
+    try:
+        for doc_id in ids:
+            if not document_belongs_to(doc_id, owner_id):
+                return jsonify({"error": "Document not found"}), 404
+    except Exception:
+        logger.exception("Document ownership check failed")
+        return jsonify({"error": "Unable to verify document access."}), 500
+    return None
+
+
 def _format_sources(retrieved_chunks):
     sources = []
     for idx, chunk in enumerate(retrieved_chunks, start=1):
@@ -187,7 +237,86 @@ def file_too_large(error):
 
 @app.route("/")
 def home():
-    return render_template("index.html")
+    if is_auth_enabled() and (not is_db_configured() or resolve_current_user() is None):
+        return redirect(url_for("login_page"))
+    return render_template("index.html", auth_enabled=is_auth_enabled(), current_user=getattr(g, "current_user", None))
+
+
+@app.route("/login", methods=["GET"])
+def login_page():
+    if not is_auth_enabled():
+        return redirect(url_for("home"))
+    if is_db_configured() and resolve_current_user() is not None:
+        return redirect(url_for("home"))
+    return render_template("login.html")
+
+
+def _auth_payload():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict() if request.form else {}
+    return data.get("username"), data.get("password")
+
+
+def _auth_unavailable():
+    if not is_auth_enabled():
+        return jsonify({"error": "User authentication is not enabled."}), 404
+    if not is_db_configured():
+        return jsonify({"error": "User authentication requires DATABASE_URL."}), 503
+    return None
+
+
+@app.route("/auth/register", methods=["POST"])
+def auth_register():
+    unavailable = _auth_unavailable()
+    if unavailable:
+        return unavailable
+    username, password = _auth_payload()
+    try:
+        user = register_user(username, password)
+    except AuthError as e:
+        status = 409 if "taken" in str(e) else 400
+        return jsonify({"error": str(e)}), status
+    except Exception:
+        logger.exception("User registration failed")
+        return jsonify({"error": "Unable to create account."}), 500
+    login_session(user)
+    return jsonify({"user": user, "token": issue_token(user["id"])}), 201
+
+
+@app.route("/auth/login", methods=["POST"])
+def auth_login():
+    unavailable = _auth_unavailable()
+    if unavailable:
+        return unavailable
+    username, password = _auth_payload()
+    try:
+        user = authenticate(username, password)
+    except Exception:
+        logger.exception("Login failed")
+        return jsonify({"error": "Unable to sign in."}), 500
+    if user is None:
+        return jsonify({"error": "Invalid username or password."}), 401
+    login_session(user)
+    return jsonify({"user": user, "token": issue_token(user["id"])})
+
+
+@app.route("/auth/logout", methods=["POST"])
+def auth_logout():
+    logout_session()
+    return jsonify({"message": "Logged out"})
+
+
+@app.route("/auth/me", methods=["GET"])
+def auth_me():
+    if not is_auth_enabled():
+        return jsonify({"auth_enabled": False, "user": None})
+    if not is_db_configured():
+        return jsonify({"error": "User authentication requires DATABASE_URL."}), 503
+    user = resolve_current_user()
+    if user is None:
+        return jsonify({"error": "Unauthorized"}), 401
+    return jsonify({"auth_enabled": True, "user": user})
 
 
 @app.route("/health", methods=["GET"])
@@ -241,7 +370,8 @@ def ready():
 @app.route("/documents", methods=["GET"])
 def get_documents():
     try:
-        documents = db_list_documents() if is_db_configured() else list_documents()
+        owner_kwargs = _owner_kwargs()
+        documents = db_list_documents(**owner_kwargs) if is_db_configured() else list_documents(**owner_kwargs)
     except Exception:
         logger.exception("Failed to list documents")
         return jsonify({"error": "Unable to load documents."}), 500
@@ -256,8 +386,11 @@ def rename_document(document_id):
     new_name = (data.get("filename") or "").strip() if isinstance(data, dict) else ""
     if not new_name:
         return jsonify({"error": "Filename is required"}), 400
+    denied = _deny_unowned_documents(document_id)
+    if denied:
+        return denied
     try:
-        updated = db_rename_document(document_id, new_name)
+        updated = db_rename_document(document_id, new_name, **_owner_kwargs())
     except Exception:
         logger.exception("Failed to rename document %s", document_id)
         return jsonify({"error": "Unable to rename document."}), 500
@@ -268,9 +401,10 @@ def rename_document(document_id):
 
 @app.route("/documents/<document_id>", methods=["DELETE"])
 def remove_document(document_id):
+    owner_kwargs = _owner_kwargs()
     try:
-        deleted_chroma = delete_document(document_id)
-        deleted_db = db_delete_document(document_id) if is_db_configured() else False
+        deleted_chroma = delete_document(document_id, **owner_kwargs)
+        deleted_db = db_delete_document(document_id, **owner_kwargs) if is_db_configured() else False
         deleted = deleted_chroma or deleted_db
     except Exception:
         logger.exception("Failed to delete document %s", document_id)
@@ -287,7 +421,7 @@ def get_conversations():
     if not is_db_configured():
         return jsonify({"conversations": []})
     try:
-        return jsonify({"conversations": list_conversations()})
+        return jsonify({"conversations": list_conversations(**_owner_kwargs())})
     except Exception:
         logger.exception("Failed to list conversations")
         return jsonify({"error": "Unable to load conversations."}), 500
@@ -298,6 +432,9 @@ def get_conversation_detail(conversation_id):
     if not is_db_configured():
         return jsonify({"conversation_id": conversation_id, "messages": []})
     try:
+        owner_id = current_owner_id()
+        if owner_id is not None and not conversation_belongs_to(conversation_id, owner_id):
+            return jsonify({"error": "Conversation not found"}), 404
         return jsonify({
             "conversation_id": conversation_id,
             "messages": get_conversation_messages(conversation_id),
@@ -312,7 +449,7 @@ def remove_conversation(conversation_id):
     if not is_db_configured():
         return jsonify({"error": "Database not configured"}), 404
     try:
-        deleted = db_delete_conversation(conversation_id)
+        deleted = db_delete_conversation(conversation_id, **_owner_kwargs())
     except Exception:
         logger.exception("Failed to delete conversation %s", conversation_id)
         return jsonify({"error": "Unable to delete conversation."}), 500
@@ -331,7 +468,7 @@ def rename_conversation(conversation_id):
     if not new_title:
         return jsonify({"error": "Title is required"}), 400
     try:
-        updated = db_rename_conversation(conversation_id, new_title)
+        updated = db_rename_conversation(conversation_id, new_title, **_owner_kwargs())
     except Exception:
         logger.exception("Failed to rename conversation %s", conversation_id)
         return jsonify({"error": "Unable to rename conversation."}), 500
@@ -349,6 +486,10 @@ def get_document_page_preview(document_id, page_number):
         dpi = 150
     highlight = request.args.get("highlight", "").strip() or None
 
+    denied = _deny_unowned_documents(document_id)
+    if denied:
+        return denied
+
     try:
         png_bytes = render_pdf_page_png(document_id, page_number, dpi=dpi, highlight=highlight)
     except FileNotFoundError:
@@ -362,12 +503,15 @@ def get_document_page_preview(document_id, page_number):
     return Response(
         png_bytes,
         mimetype="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": ("private" if is_auth_enabled() else "public") + ", max-age=86400"},
     )
 
 
 @app.route("/documents/<document_id>/insights", methods=["POST"])
 def get_document_insights(document_id):
+    denied = _deny_unowned_documents(document_id)
+    if denied:
+        return denied
     if is_db_configured():
         cached = get_cached_insights(document_id)
         if cached:
@@ -389,6 +533,9 @@ def get_document_insights(document_id):
 
 @app.route("/documents/<document_id>/quiz", methods=["POST"])
 def get_document_quiz(document_id):
+    denied = _deny_unowned_documents(document_id)
+    if denied:
+        return denied
     chunks = get_document_chunks(document_id)
     if not chunks:
         return jsonify({"error": "Document not found"}), 404
@@ -489,7 +636,7 @@ def _handle_zip_upload(file):
                                 dst.write(chunk)
 
                     total_uncompressed += bytes_written
-                    doc_id = ingest_pdf(member_path, filename=safe_name)
+                    doc_id = ingest_pdf(member_path, filename=safe_name, **_owner_kwargs())
                     ingested.append({"document_id": doc_id, "filename": safe_name})
                 except ValueError as e:
                     errors.append({"filename": safe_name, "error": str(e)})
@@ -547,7 +694,7 @@ def upload_pdf():
     file.save(file_path)
 
     try:
-        document_id = ingest_pdf(file_path, filename=file.filename)
+        document_id = ingest_pdf(file_path, filename=file.filename, **_owner_kwargs())
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except RuntimeError as e:
@@ -574,6 +721,7 @@ def _persist_turn(data, question, answer, sources=None, groundedness=None):
     conv_id = ensure_conversation(
         data.get("conversation_id") if isinstance(data, dict) else None,
         title=question[:80],
+        **_owner_kwargs(),
     )
     save_message(conv_id, "user", question)
     save_message(conv_id, "assistant", answer, sources=sources, groundedness=groundedness)
@@ -631,6 +779,10 @@ def ask_question():
     if not target_docs:
         return jsonify({"error": "No document selected"}), 400
 
+    denied = _deny_unowned_documents(target_docs)
+    if denied:
+        return denied
+
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
     cache_key, cached = _lookup_qa_cache(
         target_docs, question, persona, is_compare, json_schema, history
@@ -657,9 +809,9 @@ def ask_question():
 
     try:
         if is_compare:
-            retrieved_chunks = retrieve_per_document(search_query, target_docs)
+            retrieved_chunks = retrieve_per_document(search_query, target_docs, **_owner_kwargs())
         else:
-            retrieved_chunks = retrieve(search_query, target_docs)
+            retrieved_chunks = retrieve(search_query, target_docs, **_owner_kwargs())
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
     except Exception:
@@ -737,6 +889,10 @@ def ask_question_stream():
     if not target_docs:
         return jsonify({"error": "No document selected"}), 400
 
+    denied = _deny_unowned_documents(target_docs)
+    if denied:
+        return denied
+
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
     cache_key, cached = _lookup_qa_cache(
         target_docs, question, persona, is_compare, json_schema, history
@@ -779,9 +935,9 @@ def ask_question_stream():
 
     try:
         if is_compare:
-            retrieved_chunks = retrieve_per_document(search_query, target_docs)
+            retrieved_chunks = retrieve_per_document(search_query, target_docs, **_owner_kwargs())
         else:
-            retrieved_chunks = retrieve(search_query, target_docs)
+            retrieved_chunks = retrieve(search_query, target_docs, **_owner_kwargs())
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
     except Exception:

@@ -31,6 +31,9 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-insecure-secret-change-me")
 API_AUTH_TOKEN = os.getenv("API_AUTH_TOKEN", "").strip()
+# Per-user accounts with document/conversation isolation (requires DATABASE_URL).
+AUTH_ENABLED = os.getenv("AUTH_ENABLED", "false").strip().lower() == "true"
+AUTH_TOKEN_MAX_AGE_SECONDS = int(os.getenv("AUTH_TOKEN_MAX_AGE_SECONDS", str(7 * 24 * 3600)))
 RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "60"))
 RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
 

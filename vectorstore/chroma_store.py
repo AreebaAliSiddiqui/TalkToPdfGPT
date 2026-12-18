@@ -91,9 +91,24 @@ def get_collection():
     return _cached_chroma_collection(backend, host, port, ssl, token, db_path, collection_name)
 
 
-def find_document_by_hash(document_hash):
+def combine_where(*conditions):
+    """AND together Chroma-style where filters, skipping empty ones."""
+    parts = [c for c in conditions if c]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+    return {"$and": parts}
+
+
+def owner_filter(owner_id):
+    """Return a where filter restricting chunks to owner_id (None = unscoped)."""
+    return {"owner_id": owner_id} if owner_id is not None else None
+
+
+def find_document_by_hash(document_hash, owner_id=None):
     results = get_collection().get(
-        where={"document_hash": document_hash},
+        where=combine_where({"document_hash": document_hash}, owner_filter(owner_id)),
         include=["metadatas"],
     )
 
@@ -103,9 +118,13 @@ def find_document_by_hash(document_hash):
     return results["metadatas"][0]["document_id"]
 
 
-def list_documents():
+def list_documents(owner_id=None):
     """Return a deduplicated list of ingested documents and their metadata."""
-    results = get_collection().get(include=["metadatas"])
+    where = owner_filter(owner_id)
+    if where:
+        results = get_collection().get(where=where, include=["metadatas"])
+    else:
+        results = get_collection().get(include=["metadatas"])
     metadatas = results.get("metadatas") or []
 
     docs_by_id = {}
@@ -142,25 +161,37 @@ def list_documents():
     return documents
 
 
-def delete_document(document_id):
+def document_belongs_to(document_id, owner_id):
+    """Return True if any chunk of document_id is tagged with owner_id."""
+    if not document_id:
+        return False
+    existing = get_collection().get(
+        where=combine_where({"document_id": document_id}, owner_filter(owner_id)),
+        include=[],
+    )
+    return bool(existing.get("ids"))
+
+
+def delete_document(document_id, owner_id=None):
     """Delete all chunks belonging to a document_id. Returns True if any existed."""
     collection = get_collection()
+    where = combine_where({"document_id": document_id}, owner_filter(owner_id))
     existing = collection.get(
-        where={"document_id": document_id},
+        where=where,
         include=[],
     )
     if not existing.get("ids"):
         return False
 
-    collection.delete(where={"document_id": document_id})
+    collection.delete(where=where)
     delete_pdf(document_id)
     return True
 
 
-def get_document_chunks(document_id, limit=12):
+def get_document_chunks(document_id, limit=12, owner_id=None):
     """Return ordered chunks for a document (used for Executive Brief & Quiz)."""
     results = get_collection().get(
-        where={"document_id": document_id},
+        where=combine_where({"document_id": document_id}, owner_filter(owner_id)),
         include=["documents", "metadatas"],
     )
     docs = results.get("documents") or []

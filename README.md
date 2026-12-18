@@ -284,6 +284,23 @@ data/
 
 API credentials should never be committed to GitHub. Production deployments should configure secrets through the hosting provider's environment-variable settings.
 
+### Per-user accounts (optional)
+
+By default the app runs single-tenant (optionally protected by a shared `API_AUTH_TOKEN`). Set the following to give every user a private document library and chat history:
+
+```env
+AUTH_ENABLED=true
+DATABASE_URL=postgresql://...        # required: stores users and ownership
+FLASK_SECRET_KEY=<long random value>  # signs session cookies and API tokens
+SESSION_COOKIE_SECURE=true            # when served over HTTPS
+AUTH_TOKEN_MAX_AGE_SECONDS=604800     # optional, API token lifetime (default 7 days)
+```
+
+- Browser users sign in at `/login`; the session is an HTTP-only, `SameSite=Lax` cookie.
+- API clients call `POST /auth/login` (or `/auth/register`) with `{"username", "password"}` and send the returned `token` as `Authorization: Bearer <token>`.
+- Every document chunk (Chroma / pgvector metadata) and every `documents` / `conversations` row is tagged with `owner_id`. Listing, querying, previewing, renaming and deleting are scoped to the signed-in user; other users' IDs return `404`, unauthenticated requests return `401`.
+- Documents ingested before auth was enabled have no owner and are not visible to any account.
+
 ## Current Status
 
 ### Application Development
@@ -316,7 +333,6 @@ Potential improvements for future versions include:
 
 - Persistent cloud storage for uploaded documents
 - Managed vector database or durable vector-store persistence
-- User authentication
 - Multi-document management
 - Conversation history
 - Streaming model responses

@@ -2,6 +2,26 @@
 // Talk to PDF — Vellum & Ink Frontend
 // ============================================================================
 
+// Per-user auth: any 401 from the API means the session ended -> go to sign-in.
+(function installAuthRedirect() {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+        const resp = await nativeFetch(...args);
+        if (resp.status === 401 && !window.location.pathname.startsWith("/login")) {
+            window.location.assign("/login");
+        }
+        return resp;
+    };
+    document.addEventListener("DOMContentLoaded", () => {
+        const logoutBtn = document.getElementById("logout-btn");
+        if (!logoutBtn) return;
+        logoutBtn.addEventListener("click", async () => {
+            try { await nativeFetch("/auth/logout", { method: "POST" }); } catch {}
+            window.location.assign("/login");
+        });
+    });
+})();
+
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 const MAX_ZIP_BYTES = 10 * 1024 * 1024;
 const VALID_MODES = ["general", "research", "legal", "tutor", "json"];
@@ -1054,6 +1074,11 @@ uploadForm.addEventListener("submit", (e) => {
 
         let result = {};
         try { result = JSON.parse(xhr.responseText || "{}"); } catch {}
+
+        if (xhr.status === 401) {
+            window.location.assign("/login");
+            return;
+        }
 
         if (xhr.status < 200 || xhr.status >= 300) {
             uploadButton.disabled = false;

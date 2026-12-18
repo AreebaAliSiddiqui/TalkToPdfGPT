@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Sign in · Talk to PDF</title>
+    <script>
+        (function () {
+            var pref = localStorage.getItem("talktopdf-theme") || "system";
+            var dark = pref === "dark" || (pref === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+            document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        })();
+    </script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='12') }}">
+</head>
+<body>
+<main class="auth-page">
+    <section class="auth-card" aria-labelledby="auth-title">
+        <h1 id="auth-title">Sign in</h1>
+        <p class="auth-subtitle" id="auth-subtitle">Your documents and chats are private to your account.</p>
+
+        <form id="auth-form" class="auth-form" novalidate>
+            <label>
+                Username
+                <input type="text" id="auth-username" name="username" autocomplete="username" required minlength="3" maxlength="32">
+            </label>
+            <label>
+                Password
+                <input type="password" id="auth-password" name="password" autocomplete="current-password" required minlength="8">
+            </label>
+            <p id="auth-error" class="auth-error" role="alert" hidden></p>
+            <button type="submit" id="auth-submit" class="primary-button">Sign in</button>
+        </form>
+
+        <p class="auth-switch">
+            <span id="auth-switch-text">No account yet?</span>
+            <button type="button" id="auth-switch-btn" class="text-link-btn">Create one</button>
+        </p>
+    </section>
+</main>
+
+<script>
+(function () {
+    var mode = "login";
+    var form = document.getElementById("auth-form");
+    var title = document.getElementById("auth-title");
+    var submit = document.getElementById("auth-submit");
+    var errorEl = document.getElementById("auth-error");
+    var switchText = document.getElementById("auth-switch-text");
+    var switchBtn = document.getElementById("auth-switch-btn");
+    var password = document.getElementById("auth-password");
+
+    function render() {
+        var isLogin = mode === "login";
+        title.textContent = isLogin ? "Sign in" : "Create account";
+        submit.textContent = isLogin ? "Sign in" : "Create account";
+        switchText.textContent = isLogin ? "No account yet?" : "Already have an account?";
+        switchBtn.textContent = isLogin ? "Create one" : "Sign in";
+        password.setAttribute("autocomplete", isLogin ? "current-password" : "new-password");
+        errorEl.hidden = true;
+    }
+
+    switchBtn.addEventListener("click", function () {
+        mode = mode === "login" ? "register" : "login";
+        render();
+    });
+
+    form.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        errorEl.hidden = true;
+        submit.disabled = true;
+        try {
+            var resp = await fetch(mode === "login" ? "/auth/login" : "/auth/register", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    username: document.getElementById("auth-username").value,
+                    password: password.value
+                })
+            });
+            var data = {};
+            try { data = await resp.json(); } catch (e) {}
+            if (!resp.ok) {
+                errorEl.textContent = data.error || "Something went wrong. Please try again.";
+                errorEl.hidden = false;
+                return;
+            }
+            window.location.assign("/");
+        } catch (e) {
+            errorEl.textContent = "Network error. Please try again.";
+            errorEl.hidden = false;
+        } finally {
+            submit.disabled = false;
+        }
+    });
+})();
+</script>
+</body>
+</html>

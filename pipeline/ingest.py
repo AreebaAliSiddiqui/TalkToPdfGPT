@@ -22,10 +22,16 @@ def calculate_file_hash(file_path):
     return sha256.hexdigest()
 
 
-def ingest_pdf(file_path, filename=None):
-    document_hash = calculate_file_hash(file_path)
+def ingest_pdf(file_path, filename=None, owner_id=None):
+    """Ingest a PDF and return its document_id.
 
-    existing_document_id = find_document_by_hash(document_hash)
+    Deduplication is per owner: the same file uploaded by two users produces two
+    independent documents, so neither can see or delete the other's copy.
+    """
+    document_hash = calculate_file_hash(file_path)
+    owner_kwargs = {"owner_id": owner_id} if owner_id is not None else {}
+
+    existing_document_id = find_document_by_hash(document_hash, **owner_kwargs)
 
     if existing_document_id:
         save_pdf(file_path, existing_document_id)
@@ -33,7 +39,9 @@ def ingest_pdf(file_path, filename=None):
             pages = extract_text_from_pdf(file_path)
             chunks = chunk_text(pages)
             display_name = filename or os.path.basename(file_path)
-            upsert_document(existing_document_id, display_name, document_hash, len(pages), len(chunks))
+            upsert_document(
+                existing_document_id, display_name, document_hash, len(pages), len(chunks), **owner_kwargs
+            )
         return existing_document_id
 
     pages = extract_text_from_pdf(file_path)
@@ -60,8 +68,11 @@ def ingest_pdf(file_path, filename=None):
         }
         for chunk in chunks
     ]
+    if owner_id is not None:
+        for meta in metadata_list:
+            meta["owner_id"] = owner_id
 
     add_chunks(chunks, vectors, metadata_list)
     save_pdf(file_path, document_id)
-    upsert_document(document_id, display_name, document_hash, len(pages), len(chunks))
+    upsert_document(document_id, display_name, document_hash, len(pages), len(chunks), **owner_kwargs)
     return document_id
