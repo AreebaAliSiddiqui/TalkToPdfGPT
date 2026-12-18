@@ -33,6 +33,13 @@ FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-insecure-secret-change-me"
 API_AUTH_TOKEN = os.getenv("API_AUTH_TOKEN", "").strip()
 RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "60"))
 RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+# Shared rate limiting / token budgets across workers and replicas (in-memory when unset).
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
+REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "talktopdf").strip() or "talktopdf"
+# Max Gemini tokens per client per UTC day; 0 disables the cap.
+TOKEN_BUDGET_PER_DAY = int(os.getenv("TOKEN_BUDGET_PER_DAY", "0") or "0")
+# Number of reverse proxies in front of the app whose X-Forwarded-For can be trusted.
+TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT", "0") or "0")
 
 
 @lru_cache(maxsize=1)

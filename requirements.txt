@@ -9,3 +9,4 @@ pymupdf==2.2
 psycopg2-binary==2.9.13
 python-dotenv==1.2.2
 gradio==5.23.1
+redis==8.2.1

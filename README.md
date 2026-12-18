@@ -284,6 +284,21 @@ data/
 
 API credentials should never be committed to GitHub. Production deployments should configure secrets through the hosting provider's environment-variable settings.
 
+### Rate limiting and token budgets
+
+`/upload`, `/ask` and `/ask/stream` are rate limited per client IP (`RATE_LIMIT_REQUESTS` per `RATE_LIMIT_WINDOW_SECONDS`). By default limits live in process memory, so each Gunicorn worker or replica counts separately. Point the app at Redis to share them:
+
+```env
+REDIS_URL=rediss://default:<password>@<host>:6379   # e.g. a free Upstash database
+REDIS_KEY_PREFIX=talktopdf                          # optional
+TOKEN_BUDGET_PER_DAY=200000                         # optional per-client daily Gemini token cap (0 = off)
+TRUSTED_PROXY_COUNT=1                               # when behind a load balancer / reverse proxy
+```
+
+- If Redis becomes unreachable, limits fall back to per-process memory instead of failing requests; `/ready` reports `"redis": "connected" | "unreachable"`.
+- Every Gemini generation call logs its token usage (`gemini_usage operation=... prompt_tokens=... output_tokens=... total_tokens=...`), and non-streaming responses include an `X-Gemini-Tokens` header.
+- With `TOKEN_BUDGET_PER_DAY` set, `/ask`, `/ask/stream` and the insights/quiz endpoints return `429` (with `Retry-After`) once a client's tokens for the current UTC day are used up. Usage is charged after each call, so the last request of the day may run slightly over.
+
 ## Current Status
 
 ### Application Development
@@ -322,7 +337,6 @@ Potential improvements for future versions include:
 - Streaming model responses
 - Improved source citation interface
 - PDF page previews
-- Rate limiting and usage controls
 - Production monitoring and logging
 - Continuous integration and deployment
 
