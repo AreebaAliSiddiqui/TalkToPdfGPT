@@ -6,7 +6,7 @@ import time
 import uuid
 import zipfile
 
-from flask import Flask, Response, g, jsonify, redirect, render_template, request, stream_with_context, url_for
+from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, stream_with_context, url_for
 
 from auth import (
     AuthError,
@@ -260,7 +260,36 @@ def login_page():
         return redirect(url_for("home"))
     if is_db_configured() and resolve_current_user() is not None:
         return redirect(url_for("home"))
-    return render_template("login.html", email_verification=is_email_verification_enabled())
+    verification = is_email_verification_enabled()
+    # "Change details" from the verify screen comes back here with the sign-up form pre-filled.
+    pending = session.get(_PENDING_SESSION_KEY) if verification else None
+    return render_template("login.html", email_verification=verification, pending=pending or {})
+
+
+_PENDING_SESSION_KEY = "pending_signup"
+
+
+@app.route("/verify", methods=["GET"])
+def verify_page():
+    if not is_auth_enabled() or not is_email_verification_enabled():
+        return redirect(url_for("login_page"))
+    if is_db_configured() and resolve_current_user() is not None:
+        return redirect(url_for("home"))
+    pending = session.get(_PENDING_SESSION_KEY)
+    if not pending or not pending.get("email"):
+        return redirect(url_for("login_page") + "#register")
+    return render_template(
+        "verify.html",
+        masked_email=_mask_email(pending["email"]),
+        email_sent=pending.get("email_sent", True),
+        ttl_minutes=max(1, code_ttl_seconds() // 60),
+        cooldown_seconds=app.config.get("EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS", 60),
+    )
+
+
+def _pending_email(data: dict):
+    """Email from the request body (API clients), else the browser's pending sign-up."""
+    return data.get("email") or (session.get(_PENDING_SESSION_KEY) or {}).get("email")
 
 
 def _auth_data() -> dict:
@@ -325,10 +354,14 @@ def auth_register():
             return jsonify({"error": "Unable to start sign-up."}), 500
         # A code sent moments ago is still valid, so don't send another.
         sent = _send_code(pending) if pending["code"] else True
+        session[_PENDING_SESSION_KEY] = {
+            "email": pending["email"], "username": pending["username"], "email_sent": sent,
+        }
         return jsonify({
             "verification_required": True,
             "email_sent": sent,
             "email": _mask_email(pending["email"]),
+            "next": url_for("verify_page"),
             "message": (
                 "Enter the 6-digit code we emailed you to finish creating your account."
                 if sent else
@@ -377,9 +410,11 @@ def auth_resend_verification():
 
     data = _auth_data()
     try:
-        pending = resend_signup_code(data.get("email"))
+        pending = resend_signup_code(_pending_email(data))
         if pending:
-            _send_code(pending)
+            sent = _send_code(pending)
+            if session.get(_PENDING_SESSION_KEY):
+                session[_PENDING_SESSION_KEY] = {**session[_PENDING_SESSION_KEY], "email_sent": sent}
     except Exception:
         logger.exception("Resending verification code failed")
     # Same answer whether or not a sign-up is pending, so this can't be used to probe emails.
@@ -409,16 +444,18 @@ def auth_verify_code():
 
     data = _auth_data()
     try:
-        result, user = complete_signup(data.get("email"), data.get("code"))
+        result, user = complete_signup(_pending_email(data), data.get("code"))
     except Exception:
         logger.exception("Verification code check failed")
         return jsonify({"error": "Unable to verify right now. Please try again."}), 500
 
     if result != "verified":
         status, code, message = _CODE_ERRORS[result]
+        if result == "taken":
+            session.pop(_PENDING_SESSION_KEY, None)
         return jsonify({"error": message, "code": code}), status
 
-    login_session(user)
+    login_session(user)  # also clears the pending sign-up from the session
     return jsonify({"user": public_user(user), "token": issue_token(user["id"])}), 201
 
 

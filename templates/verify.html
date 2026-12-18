@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Verify your email · Talk to PDF</title>
+    <script>
+        (function () {
+            var pref = localStorage.getItem("talktopdf-theme") || "system";
+            var dark = pref === "dark" || (pref === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+            document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        })();
+    </script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='16') }}">
+</head>
+<body>
+<main class="auth-page">
+    <section class="auth-card verify-card" aria-labelledby="verify-title">
+        <header class="auth-brand">
+            <span class="brand-mark" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                    <line x1="16" y1="13" x2="8" y2="13"/>
+                    <line x1="16" y1="17" x2="8" y2="17"/>
+                </svg>
+            </span>
+            <span class="brand-name">Talk to PDF</span>
+        </header>
+
+        <span class="verify-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="2"/>
+                <polyline points="22 6 12 13 2 6"/>
+            </svg>
+        </span>
+        <h1 id="verify-title" class="auth-title">Verify your email</h1>
+        <p class="auth-subtitle">We sent a 6-digit code to <strong>{{ masked_email }}</strong>. Enter it below to finish creating your account.</p>
+
+        <form id="verify-form" class="verify-form" novalidate>
+            <label for="verify-code" class="visually-hidden">Verification code</label>
+            <input type="text" id="verify-code" name="code" class="verify-code-input"
+                   inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*"
+                   maxlength="7" placeholder="000 000" autofocus aria-describedby="verify-hint verify-error">
+            <div id="verify-error" class="auth-error" role="alert" {% if email_sent %}hidden{% endif %}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="8" x2="12" y2="12"/>
+                    <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+                <span id="verify-error-text">{% if not email_sent %}We couldn't send the email. Use "Resend code" to try again.{% endif %}</span>
+            </div>
+            <p id="verify-status" class="auth-notice auth-notice-success" role="status" hidden></p>
+            <button type="submit" id="verify-submit" class="primary-button auth-submit">
+                <span class="auth-spinner" aria-hidden="true" hidden></span>
+                <span>Verify and create account</span>
+            </button>
+        </form>
+
+        <p id="verify-hint" class="auth-hint verify-hint">The code expires in {{ ttl_minutes }} minutes. Can't find the email? Check your spam folder.</p>
+        <div class="verify-actions">
+            <button type="button" id="verify-resend" class="text-link-btn">Resend code</button>
+            <span aria-hidden="true">·</span>
+            <a href="{{ url_for('login_page') }}#register" class="text-link-btn">Change details</a>
+        </div>
+
+        <p class="auth-footnote">Your account isn't created until the code is confirmed.</p>
+    </section>
+</main>
+
+<script>
+(function () {
+    var form = document.getElementById("verify-form");
+    var input = document.getElementById("verify-code");
+    var errorEl = document.getElementById("verify-error");
+    var errorText = document.getElementById("verify-error-text");
+    var statusEl = document.getElementById("verify-status");
+    var submit = document.getElementById("verify-submit");
+    var resend = document.getElementById("verify-resend");
+    var defaultCooldown = {{ cooldown_seconds | int }};
+
+    function showError(message) {
+        statusEl.hidden = true;
+        errorText.textContent = message;
+        errorEl.hidden = false;
+        input.setAttribute("aria-invalid", "true");
+    }
+
+    function showStatus(message) {
+        errorEl.hidden = true;
+        input.removeAttribute("aria-invalid");
+        statusEl.textContent = message;
+        statusEl.hidden = false;
+    }
+
+    function clearMessages() {
+        errorEl.hidden = true;
+        statusEl.hidden = true;
+        input.removeAttribute("aria-invalid");
+    }
+
+    function setLoading(loading) {
+        submit.disabled = loading;
+        submit.querySelector(".auth-spinner").hidden = !loading;
+        submit.setAttribute("aria-busy", loading ? "true" : "false");
+    }
+
+    input.addEventListener("input", function () {
+        var digits = input.value.replace(/\D/g, "").slice(0, 6);
+        input.value = digits.length > 3 ? digits.slice(0, 3) + " " + digits.slice(3) : digits;
+        if (!errorEl.hidden) clearMessages();
+        if (digits.length === 6 && !submit.disabled) form.requestSubmit();
+    });
+
+    form.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        var digits = input.value.replace(/\D/g, "");
+        if (digits.length !== 6) {
+            showError("Enter the 6-digit code from the email.");
+            input.focus();
+            return;
+        }
+        clearMessages();
+        setLoading(true);
+        try {
+            var resp = await fetch("/auth/verify-code", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ code: digits })
+            });
+            var data = {};
+            try { data = await resp.json(); } catch (e) {}
+            if (!resp.ok) {
+                showError(data.error || "Couldn't verify the code. Please try again.");
+                input.select();
+                return;
+            }
+            showStatus("Email verified. Creating your account…");
+            window.location.assign("/");
+        } catch (e) {
+            showError("Network error. Check your connection and try again.");
+        } finally {
+            setLoading(false);
+        }
+    });
+
+    var cooldownUntil = 0;
+    function startCooldown(seconds) {
+        cooldownUntil = Date.now() + seconds * 1000;
+        resend.disabled = true;
+        var tick = function () {
+            var left = Math.ceil((cooldownUntil - Date.now()) / 1000);
+            if (left <= 0) {
+                clearInterval(timer);
+                resend.textContent = "Resend code";
+                resend.disabled = false;
+            } else {
+                resend.textContent = "Resend in " + left + "s";
+            }
+        };
+        var timer = setInterval(tick, 1000);
+        tick();
+    }
+
+    resend.addEventListener("click", async function () {
+        if (Date.now() < cooldownUntil) return;
+        resend.disabled = true;
+        try {
+            var resp = await fetch("/auth/resend-verification", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: "{}"
+            });
+            var data = {};
+            try { data = await resp.json(); } catch (e) {}
+            if (!resp.ok) {
+                showError(data.error || "Couldn't resend right now. Please try again later.");
+                resend.disabled = false;
+                return;
+            }
+            showStatus("A new code is on its way. Codes from earlier emails no longer work.");
+            input.value = "";
+            input.focus();
+            startCooldown(data.cooldown_seconds || defaultCooldown);
+        } catch (e) {
+            showError("Network error. Check your connection and try again.");
+            resend.disabled = false;
+        }
+    });
+
+    // A code was just sent to get here, so start with the resend cooldown running.
+    {% if email_sent %}startCooldown(defaultCooldown);{% endif %}
+})();
+</script>
+</body>
+</html>

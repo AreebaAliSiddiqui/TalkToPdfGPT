@@ -319,7 +319,8 @@ EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS=60    # optional, minimum gap between
 ```
 
 - Sign-up (`POST /auth/register` with `username`, `email`, `password`) returns `202` and emails a 6-digit code. **No account is created yet**: the details wait in `pending_signups`, so an unverified sign-up never reserves a username or email, and signing up again with the same email simply replaces it.
-- `POST /auth/verify-code` with `{"email": "...", "code": "123456"}` creates the account (already verified), signs the user in and returns `201`. Codes are stored only as keyed hashes, expire after 15 minutes and allow 5 attempts.
+- In the browser, sign-up then moves to a separate **Verify your email** screen (`/verify`) where the code is entered, with "Resend code" and "Change details" (back to the pre-filled sign-up form). The browser's session remembers the pending email, so the page never shows the full address.
+- `POST /auth/verify-code` with `{"email": "...", "code": "123456"}` (`email` optional from the browser) creates the account (already verified), signs the user in and returns `201`. Codes are stored only as keyed hashes, expire after 15 minutes and allow 5 attempts.
 - `POST /auth/resend-verification` with `{"email": "..."}` emails a new code and voids the old one (60 s cooldown per email; sign-ups and resends share a limit of 5 emails per 10 minutes per IP; same response whether or not a sign-up is pending).
 - Users can sign in with their username or email.
 - Without `SMTP_HOST`/`MAIL_FROM`, verification is off and sign-up works as before.

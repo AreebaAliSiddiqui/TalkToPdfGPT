@@ -12,7 +12,7 @@
             document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
         })();
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='15') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='16') }}">
 </head>
 <body>
 <main class="auth-page">
@@ -36,43 +36,6 @@
             <span id="auth-notice-text"></span>
         </div>
 
-        <div id="verify-panel" class="verify-panel" hidden>
-            <span class="verify-icon">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2" y="4" width="20" height="16" rx="2"/>
-                    <polyline points="22 6 12 13 2 6"/>
-                </svg>
-            </span>
-            <p class="verify-copy">Enter the 6-digit code we sent to <strong id="verify-email"></strong>. Your account is created once the code is confirmed.</p>
-
-            <form id="verify-form" class="verify-form" novalidate>
-                <label for="verify-code" class="visually-hidden">Verification code</label>
-                <input type="text" id="verify-code" name="code" class="verify-code-input"
-                       inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*"
-                       maxlength="7" placeholder="000000" aria-describedby="verify-hint verify-error">
-                <div id="verify-error" class="auth-error" role="alert" hidden>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10"/>
-                        <line x1="12" y1="8" x2="12" y2="12"/>
-                        <line x1="12" y1="16" x2="12.01" y2="16"/>
-                    </svg>
-                    <span id="verify-error-text"></span>
-                </div>
-                <p id="verify-status" class="auth-notice auth-notice-success" role="status" hidden></p>
-                <button type="submit" id="verify-submit" class="primary-button auth-submit">
-                    <span class="auth-spinner" aria-hidden="true" hidden></span>
-                    <span>Verify and create account</span>
-                </button>
-            </form>
-
-            <p id="verify-hint" class="auth-hint">The code expires in 15 minutes. Can't find it? Check your spam folder.</p>
-            <div class="verify-actions">
-                <button type="button" id="verify-resend" class="text-link-btn">Resend code</button>
-                <span aria-hidden="true">·</span>
-                <button type="button" id="verify-back" class="text-link-btn">Change details</button>
-            </div>
-        </div>
-
         <div class="auth-tabs" role="tablist" aria-label="Account">
             <button type="button" role="tab" id="tab-login" class="auth-tab" aria-selected="true" aria-controls="auth-form">Sign in</button>
             <button type="button" role="tab" id="tab-register" class="auth-tab" aria-selected="false" aria-controls="auth-form" tabindex="-1">Create account</button>
@@ -91,7 +54,7 @@
                 <label for="auth-email">Email</label>
                 <input type="email" id="auth-email" name="email" autocomplete="email"
                        autocapitalize="none" spellcheck="false" maxlength="254" aria-describedby="email-hint">
-                <p id="email-hint" class="auth-hint">We'll send a link to verify it.</p>
+                <p id="email-hint" class="auth-hint">We'll email you a 6-digit code to confirm it.</p>
             </div>
 {% endif %}
 
@@ -177,18 +140,6 @@
     var capsWarning = document.getElementById("capslock-warning");
     var notice = document.getElementById("auth-notice");
     var noticeText = document.getElementById("auth-notice-text");
-    var verifyPanel = document.getElementById("verify-panel");
-    var verifyForm = document.getElementById("verify-form");
-    var verifyCode = document.getElementById("verify-code");
-    var verifyError = document.getElementById("verify-error");
-    var verifyErrorText = document.getElementById("verify-error-text");
-    var verifyStatus = document.getElementById("verify-status");
-    var verifySubmit = document.getElementById("verify-submit");
-    var verifyEmail = document.getElementById("verify-email");
-    var verifyResend = document.getElementById("verify-resend");
-    var tabsEl = document.querySelector(".auth-tabs");
-    var footnote = document.querySelector(".auth-footnote");
-    var pendingIdentifier = "";
     var allFields = [username, password, confirmInput].concat(emailInput ? [emailInput] : []);
     var tabs = { login: document.getElementById("tab-login"), register: document.getElementById("tab-register") };
 
@@ -212,129 +163,6 @@
         notice.className = "auth-notice auth-notice-" + (kind || "info");
         notice.hidden = false;
     }
-
-    function showVerifyError(message) {
-        verifyStatus.hidden = true;
-        verifyErrorText.textContent = message;
-        verifyError.hidden = false;
-        verifyCode.setAttribute("aria-invalid", "true");
-    }
-
-    function clearVerifyMessages() {
-        verifyError.hidden = true;
-        verifyStatus.hidden = true;
-        verifyCode.removeAttribute("aria-invalid");
-    }
-
-    function showVerifyPanel(maskedEmail, email) {
-        pendingIdentifier = email;
-        verifyEmail.textContent = maskedEmail || "your email";
-        title.textContent = "Check your inbox";
-        subtitle.textContent = "One more step to finish creating your account.";
-        [form, tabsEl, notice, footnote].forEach(function (el) { el.hidden = true; });
-        verifyPanel.hidden = false;
-        verifyCode.value = "";
-        clearVerifyMessages();
-        verifyCode.focus();
-    }
-
-    function setVerifyLoading(loading) {
-        verifySubmit.disabled = loading;
-        verifySubmit.querySelector(".auth-spinner").hidden = !loading;
-        verifySubmit.setAttribute("aria-busy", loading ? "true" : "false");
-    }
-
-    verifyCode.addEventListener("input", function () {
-        var digits = verifyCode.value.replace(/\D/g, "").slice(0, 6);
-        verifyCode.value = digits.length > 3 ? digits.slice(0, 3) + " " + digits.slice(3) : digits;
-        if (!verifyError.hidden) clearVerifyMessages();
-        if (digits.length === 6 && !verifySubmit.disabled) verifyForm.requestSubmit();
-    });
-
-    verifyForm.addEventListener("submit", async function (event) {
-        event.preventDefault();
-        var digits = verifyCode.value.replace(/\D/g, "");
-        if (digits.length !== 6) {
-            showVerifyError("Enter the 6-digit code from the email.");
-            verifyCode.focus();
-            return;
-        }
-        clearVerifyMessages();
-        setVerifyLoading(true);
-        try {
-            var resp = await fetch("/auth/verify-code", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ email: pendingIdentifier, code: digits })
-            });
-            var data = {};
-            try { data = await resp.json(); } catch (e) {}
-            if (!resp.ok) {
-                showVerifyError(data.error || "Couldn't verify the code. Please try again.");
-                verifyCode.select();
-                return;
-            }
-            verifyStatus.textContent = "Email verified. Creating your account…";
-            verifyStatus.hidden = false;
-            window.location.assign("/");
-        } catch (e) {
-            showVerifyError("Network error. Check your connection and try again.");
-        } finally {
-            setVerifyLoading(false);
-        }
-    });
-
-    function hideVerifyPanel() {
-        // Nothing was created yet, so go back to the sign-up form with the details kept.
-        verifyPanel.hidden = true;
-        [form, tabsEl, footnote].forEach(function (el) { el.hidden = false; });
-        setMode("register");
-        username.focus();
-    }
-
-    var resendCooldownUntil = 0;
-    async function resendVerification(identifier, button) {
-        if (!identifier || Date.now() < resendCooldownUntil) return;
-        button.disabled = true;
-        try {
-            var resp = await fetch("/auth/resend-verification", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ email: identifier })
-            });
-            var data = {};
-            try { data = await resp.json(); } catch (e) {}
-            if (!resp.ok) {
-                showVerifyError(data.error || "Couldn't resend right now. Please try again later.");
-                button.disabled = false;
-                return;
-            }
-            clearVerifyMessages();
-            verifyStatus.textContent = "A new code is on its way. Codes from earlier emails no longer work.";
-            verifyStatus.hidden = false;
-            verifyCode.value = "";
-            verifyCode.focus();
-            resendCooldownUntil = Date.now() + (data.cooldown_seconds || 60) * 1000;
-            var original = button.textContent;
-            var tick = setInterval(function () {
-                var left = Math.ceil((resendCooldownUntil - Date.now()) / 1000);
-                if (left <= 0) {
-                    clearInterval(tick);
-                    button.textContent = original;
-                    button.disabled = false;
-                } else {
-                    button.textContent = "Resend in " + left + "s";
-                }
-            }, 1000);
-            button.textContent = "Resend in " + Math.ceil((resendCooldownUntil - Date.now()) / 1000) + "s";
-        } catch (e) {
-            showVerifyError("Network error. Check your connection and try again.");
-            button.disabled = false;
-        }
-    }
-
-    verifyResend.addEventListener("click", function () { resendVerification(pendingIdentifier, verifyResend); });
-    document.getElementById("verify-back").addEventListener("click", hideVerifyPanel);
 
     function setMode(next, focusTab) {
         mode = next;
@@ -460,8 +288,7 @@
                 return;
             }
             if (data.verification_required) {
-                showVerifyPanel(data.email, payload.email);
-                if (!data.email_sent) showVerifyError(data.message);
+                window.location.assign(data.next || "/verify");
                 return;
             }
             window.location.assign("/");
@@ -472,7 +299,11 @@
         }
     });
 
-    setMode(window.location.hash === "#register" ? "register" : "login");
+    var pending = {{ pending | tojson }};
+    var startInRegister = window.location.hash === "#register";
+    if (startInRegister && pending.username) username.value = pending.username;
+    if (startInRegister && pending.email && emailInput) emailInput.value = pending.email;
+    setMode(startInRegister ? "register" : "login");
 
     username.focus();
 })();

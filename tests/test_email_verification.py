@@ -307,10 +307,66 @@ def test_verification_off_without_smtp(monkeypatch):
         app.config["AUTH_ENABLED"] = False
 
 
-def test_login_page_shows_email_and_code_fields(verify_app):
+def test_login_page_shows_email_field_with_code_wording(verify_app):
     page = app.test_client().get("/login").data
     assert b'id="auth-email"' in page
-    assert b'autocomplete="one-time-code"' in page
+    assert b"6-digit code" in page
+    assert b"link" not in page.lower().replace(b'<link rel="stylesheet"', b"")
+    assert b'autocomplete="one-time-code"' not in page  # the code is entered on its own screen
+
+
+def test_verify_screen_requires_a_pending_signup(verify_app):
+    resp = app.test_client().get("/verify")
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/login#register")
+
+
+def test_signup_sends_browser_to_separate_verify_screen(verify_app):
+    store, outbox = verify_app
+    client = app.test_client()
+    body = _signup(client).get_json()
+    assert body["next"] == "/verify"
+
+    page = client.get("/verify")
+    assert page.status_code == 200
+    html = page.data
+    assert b'autocomplete="one-time-code"' in html
+    assert b"a****@example.com" in html and EMAIL.encode() not in html  # only the masked address
+    assert b'id="auth-form"' not in html
+
+    # The browser flow needs no email in the body: the session remembers the pending sign-up.
+    resp = client.post("/auth/verify-code", json={"code": outbox[0]["code"]})
+    assert resp.status_code == 201
+    assert store.by_name["alice"]["email_verified"] is True
+    assert client.get("/verify").status_code == 302  # signed in now, so it goes home
+    assert client.get("/verify").headers["Location"].endswith("/")
+
+
+def test_verify_screen_resend_uses_session_email(verify_app):
+    store, outbox = verify_app
+    app.config["EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS"] = 0
+    client = app.test_client()
+    _signup(client)
+    assert client.post("/auth/resend-verification", json={}).status_code == 200
+    assert [m["to"] for m in outbox] == [EMAIL, EMAIL]
+    assert client.post("/auth/verify-code", json={"code": outbox[-1]["code"]}).status_code == 201
+
+
+def test_verify_screen_shows_send_failure(verify_app, monkeypatch):
+    def boom(*args):
+        raise mailer.MailError("smtp down")
+
+    monkeypatch.setattr(app_module, "send_verification_code_email", boom)
+    client = app.test_client()
+    _signup(client)
+    assert b"We couldn't send the email" in client.get("/verify").data
+
+
+def test_change_details_prefills_signup_form(verify_app):
+    client = app.test_client()
+    _signup(client, username="alice")
+    page = client.get("/login").data
+    assert b'"username": "alice"' in page and EMAIL.encode() in page
+    assert b"correct-horse" not in page  # never echo the password back
 
 
 def test_mailer_uses_starttls_and_login(monkeypatch):
