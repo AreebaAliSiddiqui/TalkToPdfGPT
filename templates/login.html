@@ -43,7 +43,7 @@
                     <polyline points="22 6 12 13 2 6"/>
                 </svg>
             </span>
-            <p class="verify-copy">Enter the 6-digit code we sent to <strong id="verify-email"></strong>.</p>
+            <p class="verify-copy">Enter the 6-digit code we sent to <strong id="verify-email"></strong>. Your account is created once the code is confirmed.</p>
 
             <form id="verify-form" class="verify-form" novalidate>
                 <label for="verify-code" class="visually-hidden">Verification code</label>
@@ -61,7 +61,7 @@
                 <p id="verify-status" class="auth-notice auth-notice-success" role="status" hidden></p>
                 <button type="submit" id="verify-submit" class="primary-button auth-submit">
                     <span class="auth-spinner" aria-hidden="true" hidden></span>
-                    <span>Verify and continue</span>
+                    <span>Verify and create account</span>
                 </button>
             </form>
 
@@ -69,7 +69,7 @@
             <div class="verify-actions">
                 <button type="button" id="verify-resend" class="text-link-btn">Resend code</button>
                 <span aria-hidden="true">·</span>
-                <button type="button" id="verify-back" class="text-link-btn">Back to sign in</button>
+                <button type="button" id="verify-back" class="text-link-btn">Change details</button>
             </div>
         </div>
 
@@ -226,11 +226,11 @@
         verifyCode.removeAttribute("aria-invalid");
     }
 
-    function showVerifyPanel(maskedEmail, identifier, intro) {
-        pendingIdentifier = identifier;
+    function showVerifyPanel(maskedEmail, email) {
+        pendingIdentifier = email;
         verifyEmail.textContent = maskedEmail || "your email";
         title.textContent = "Check your inbox";
-        subtitle.textContent = intro || "One more step to finish creating your account.";
+        subtitle.textContent = "One more step to finish creating your account.";
         [form, tabsEl, notice, footnote].forEach(function (el) { el.hidden = true; });
         verifyPanel.hidden = false;
         verifyCode.value = "";
@@ -265,7 +265,7 @@
             var resp = await fetch("/auth/verify-code", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ identifier: pendingIdentifier, code: digits })
+                body: JSON.stringify({ email: pendingIdentifier, code: digits })
             });
             var data = {};
             try { data = await resp.json(); } catch (e) {}
@@ -274,7 +274,7 @@
                 verifyCode.select();
                 return;
             }
-            verifyStatus.textContent = "Email verified. Signing you in…";
+            verifyStatus.textContent = "Email verified. Creating your account…";
             verifyStatus.hidden = false;
             window.location.assign("/");
         } catch (e) {
@@ -285,12 +285,11 @@
     });
 
     function hideVerifyPanel() {
+        // Nothing was created yet, so go back to the sign-up form with the details kept.
         verifyPanel.hidden = true;
         [form, tabsEl, footnote].forEach(function (el) { el.hidden = false; });
-        setMode("login");
-        username.value = pendingIdentifier || username.value;
-        password.value = "";
-        (username.value ? password : username).focus();
+        setMode("register");
+        username.focus();
     }
 
     var resendCooldownUntil = 0;
@@ -301,7 +300,7 @@
             var resp = await fetch("/auth/resend-verification", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ identifier: identifier })
+                body: JSON.stringify({ email: identifier })
             });
             var data = {};
             try { data = await resp.json(); } catch (e) {}
@@ -453,10 +452,6 @@
             });
             var data = {};
             try { data = await resp.json(); } catch (e) {}
-            if (resp.status === 403 && data.code === "email_unverified") {
-                showVerifyPanel(data.email, payload.username, "Your email isn't verified yet. Enter your code, or resend a new one.");
-                return;
-            }
             if (!resp.ok) {
                 var field = null;
                 if (resp.status === 409) field = /email/i.test(data.error || "") && emailInput ? emailInput : username;
@@ -465,7 +460,7 @@
                 return;
             }
             if (data.verification_required) {
-                showVerifyPanel(data.email, payload.username);
+                showVerifyPanel(data.email, payload.email);
                 if (!data.email_sent) showVerifyError(data.message);
                 return;
             }

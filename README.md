@@ -318,10 +318,10 @@ EMAIL_VERIFICATION_MAX_ATTEMPTS=5                # optional, wrong guesses allow
 EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS=60    # optional, minimum gap between codes per account
 ```
 
-- Sign-up asks for an email and sends a 6-digit code. Until it's entered, `/auth/login` returns `403` with `"code": "email_unverified"`.
-- `POST /auth/verify-code` with `{"identifier": "<username or email>", "code": "123456"}` verifies the account and signs the user in. Codes are stored only as keyed hashes, expire after 15 minutes, and allow 5 attempts.
-- `POST /auth/resend-verification` with `{"identifier": ...}` emails a new code and voids the old one (60 s cooldown per account, 3 requests per 10 minutes per IP, same response whether or not the account exists).
-- Users can sign in with their username or email. Accounts created before verification was enabled (no email) are not blocked.
+- Sign-up (`POST /auth/register` with `username`, `email`, `password`) returns `202` and emails a 6-digit code. **No account is created yet**: the details wait in `pending_signups`, so an unverified sign-up never reserves a username or email, and signing up again with the same email simply replaces it.
+- `POST /auth/verify-code` with `{"email": "...", "code": "123456"}` creates the account (already verified), signs the user in and returns `201`. Codes are stored only as keyed hashes, expire after 15 minutes and allow 5 attempts.
+- `POST /auth/resend-verification` with `{"email": "..."}` emails a new code and voids the old one (60 s cooldown per email; sign-ups and resends share a limit of 5 emails per 10 minutes per IP; same response whether or not a sign-up is pending).
+- Users can sign in with their username or email.
 - Without `SMTP_HOST`/`MAIL_FROM`, verification is off and sign-up works as before.
 
 ## Current Status

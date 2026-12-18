@@ -21,8 +21,9 @@ class FakeUserStore:
 
     def __init__(self):
         self.by_name = {}
+        self.pending = {}
 
-    def create_user(self, username, password_hash, email=None):
+    def create_user(self, username, password_hash, email=None, email_verified=False):
         if username in self.by_name or (email and self.get_user_by_email(email)):
             return None
         user = {
@@ -30,11 +31,7 @@ class FakeUserStore:
             "username": username,
             "password_hash": password_hash,
             "email": email,
-            "email_verified": False,
-            "verification_code_hash": None,
-            "verification_code_expires_at": None,
-            "verification_code_sent_at": None,
-            "verification_code_attempts": 0,
+            "email_verified": bool(email_verified),
         }
         self.by_name[username] = user
         return {"id": user["id"], "username": username, "email": email}
@@ -48,36 +45,48 @@ class FakeUserStore:
                 return user
         return None
 
-    def _by_id(self, user_id):
-        return next((u for u in self.by_name.values() if u["id"] == user_id), None)
-
-    def set_verification_code(self, user_id, code_hash, ttl_seconds):
-        user = self._by_id(user_id)
+    # -- pending sign-ups (mirror db.database's pending_signups functions)
+    def save_pending_signup(self, email, username, password_hash, code_hash, ttl_seconds):
         now = datetime.now(timezone.utc)
-        user.update(
-            verification_code_hash=code_hash,
-            verification_code_expires_at=now + timedelta(seconds=ttl_seconds),
-            verification_code_sent_at=now,
-            verification_code_attempts=0,
-        )
-
-    def consume_verification_attempt(self, user_id):
-        user = self._by_id(user_id)
-        if not user or not user["verification_code_hash"]:
-            return None
-        user["verification_code_attempts"] += 1
-        return {
-            "code_hash": user["verification_code_hash"],
-            "expired": user["verification_code_expires_at"] <= datetime.now(timezone.utc),
-            "attempts": user["verification_code_attempts"],
+        self.pending[email] = {
+            "email": email,
+            "username": username,
+            "password_hash": password_hash,
+            "code_hash": code_hash,
+            "expires_at": now + timedelta(seconds=ttl_seconds),
+            "sent_at": now,
+            "attempts": 0,
         }
 
-    def mark_email_verified(self, user_id):
-        user = self._by_id(user_id)
-        if not user:
+    def update_pending_signup_details(self, email, username, password_hash):
+        if email in self.pending:
+            self.pending[email].update(username=username, password_hash=password_hash)
+
+    def refresh_pending_code(self, email, code_hash, ttl_seconds):
+        if email not in self.pending:
             return False
-        user.update(email_verified=True, verification_code_hash=None, verification_code_expires_at=None)
+        now = datetime.now(timezone.utc)
+        self.pending[email].update(
+            code_hash=code_hash, expires_at=now + timedelta(seconds=ttl_seconds), sent_at=now, attempts=0
+        )
         return True
+
+    def _pending_view(self, row):
+        return {**row, "expired": row["expires_at"] <= datetime.now(timezone.utc)}
+
+    def get_pending_signup(self, email):
+        row = self.pending.get(email)
+        return self._pending_view(row) if row else None
+
+    def consume_pending_attempt(self, email):
+        row = self.pending.get(email)
+        if not row:
+            return None
+        row["attempts"] += 1
+        return self._pending_view(row)
+
+    def delete_pending_signup(self, email):
+        self.pending.pop(email, None)
 
     def get_user_by_id(self, user_id):
         for user in self.by_name.values():
@@ -93,9 +102,6 @@ def auth_app(monkeypatch):
     monkeypatch.setattr("auth.get_user_by_username", store.get_user_by_username)
     monkeypatch.setattr("auth.get_user_by_id", store.get_user_by_id)
     monkeypatch.setattr("auth.get_user_by_email", store.get_user_by_email)
-    monkeypatch.setattr("auth.mark_email_verified", store.mark_email_verified)
-    monkeypatch.setattr("auth.set_verification_code", store.set_verification_code)
-    monkeypatch.setattr("auth.consume_verification_attempt", store.consume_verification_attempt)
     monkeypatch.setattr("app.is_db_configured", lambda: True)
     app.config["AUTH_ENABLED"] = True
     app.config["TESTING"] = True

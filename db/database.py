@@ -130,20 +130,25 @@ def init_db() -> bool:
         password_hash TEXT NOT NULL,
         email TEXT,
         email_verified BOOLEAN NOT NULL DEFAULT FALSE,
-        verification_code_hash TEXT,
-        verification_code_expires_at TIMESTAMPTZ,
-        verification_code_sent_at TIMESTAMPTZ,
-        verification_code_attempts INTEGER NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
     -- Email verification migration for users tables created before it existed.
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_hash TEXT;
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_expires_at TIMESTAMPTZ;
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_sent_at TIMESTAMPTZ;
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_attempts INTEGER NOT NULL DEFAULT 0;
+
+    -- Sign-ups waiting for their emailed code. No user row exists until the code is
+    -- confirmed, so an unverified sign-up never reserves a username or email.
+    CREATE TABLE IF NOT EXISTS pending_signups (
+        email TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower
         ON users (LOWER(email)) WHERE email IS NOT NULL;
 
@@ -558,7 +563,12 @@ def save_cached_qa(
         logger.warning("Skipping Q&A cache write for key %s", cache_key, exc_info=True)
 
 
-def create_user(username: str, password_hash: str, email: str | None = None) -> dict | None:
+def create_user(
+    username: str,
+    password_hash: str,
+    email: str | None = None,
+    email_verified: bool = False,
+) -> dict | None:
     """Insert a new user. Returns {'id', 'username', 'email'} or None if the username/email is taken."""
     if not is_db_configured():
         raise RuntimeError("DATABASE_URL is required for user accounts.")
@@ -568,19 +578,19 @@ def create_user(username: str, password_hash: str, email: str | None = None) -> 
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO users (id, username, password_hash, email)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO users (id, username, password_hash, email, email_verified)
+                VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT DO NOTHING
                 RETURNING id;
                 """,
-                (user_id, username, password_hash, email),
+                (user_id, username, password_hash, email, bool(email_verified)),
             )
             if cur.fetchone() is None:
                 return None
     return {"id": user_id, "username": username, "email": email}
 
 
-_USER_COLUMNS = "id, username, password_hash, email, email_verified, verification_code_sent_at"
+_USER_COLUMNS = "id, username, password_hash, email, email_verified"
 
 
 def get_user_by_username(username: str) -> dict | None:
@@ -605,31 +615,83 @@ def get_user_by_email(email: str) -> dict | None:
             return dict(row) if row else None
 
 
-def set_verification_code(user_id: str, code_hash: str, ttl_seconds: int) -> None:
-    """Store a new (hashed) verification code, replacing any previous one and resetting attempts."""
+def save_pending_signup(email: str, username: str, password_hash: str, code_hash: str, ttl_seconds: int) -> None:
+    """Create or replace the pending sign-up for email with a fresh code (attempts reset)."""
+    if not is_db_configured():
+        return
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            # Opportunistic cleanup of sign-ups abandoned more than a day ago.
+            cur.execute("DELETE FROM pending_signups WHERE expires_at < NOW() - INTERVAL '1 day'")
+            cur.execute(
+                """
+                INSERT INTO pending_signups (email, username, password_hash, code_hash, expires_at, sent_at, attempts)
+                VALUES (%s, %s, %s, %s, NOW() + make_interval(secs => %s), NOW(), 0)
+                ON CONFLICT (email) DO UPDATE SET
+                    username = EXCLUDED.username,
+                    password_hash = EXCLUDED.password_hash,
+                    code_hash = EXCLUDED.code_hash,
+                    expires_at = EXCLUDED.expires_at,
+                    sent_at = NOW(),
+                    attempts = 0
+                """,
+                (email, username, password_hash, code_hash, int(ttl_seconds)),
+            )
+
+
+def update_pending_signup_details(email: str, username: str, password_hash: str) -> None:
+    """Update the details of a pending sign-up without issuing a new code."""
     if not is_db_configured():
         return
     _ensure_schema()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
-                UPDATE users
-                SET verification_code_hash = %s,
-                    verification_code_expires_at = NOW() + make_interval(secs => %s),
-                    verification_code_sent_at = NOW(),
-                    verification_code_attempts = 0
-                WHERE id = %s
-                """,
-                (code_hash, int(ttl_seconds), user_id),
+                "UPDATE pending_signups SET username = %s, password_hash = %s WHERE email = %s",
+                (username, password_hash, email),
             )
 
 
-def consume_verification_attempt(user_id: str) -> dict | None:
-    """Atomically count one code attempt and return the stored code state.
+def refresh_pending_code(email: str, code_hash: str, ttl_seconds: int) -> bool:
+    """Replace the code of an existing pending sign-up. Returns False if none exists."""
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE pending_signups
+                SET code_hash = %s,
+                    expires_at = NOW() + make_interval(secs => %s),
+                    sent_at = NOW(),
+                    attempts = 0
+                WHERE email = %s
+                """,
+                (code_hash, int(ttl_seconds), email),
+            )
+            return cur.rowcount > 0
+
+
+def get_pending_signup(email: str) -> dict | None:
+    if not is_db_configured() or not email:
+        return None
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT email, username, sent_at, expires_at <= NOW() AS expired FROM pending_signups WHERE email = %s",
+                (email,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def consume_pending_attempt(email: str) -> dict | None:
+    """Atomically count one code attempt and return the pending sign-up state.
 
     Counting before comparing means concurrent guesses can never exceed the limit.
-    Returns {'code_hash', 'expired', 'attempts'} or None if no code is pending.
     """
     if not is_db_configured():
         return None
@@ -638,38 +700,25 @@ def consume_verification_attempt(user_id: str) -> dict | None:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """
-                UPDATE users
-                SET verification_code_attempts = verification_code_attempts + 1
-                WHERE id = %s AND verification_code_hash IS NOT NULL
-                RETURNING verification_code_hash AS code_hash,
-                          verification_code_expires_at <= NOW() AS expired,
-                          verification_code_attempts AS attempts
+                UPDATE pending_signups
+                SET attempts = attempts + 1
+                WHERE email = %s
+                RETURNING email, username, password_hash, code_hash,
+                          expires_at <= NOW() AS expired, attempts
                 """,
-                (user_id,),
+                (email,),
             )
             row = cur.fetchone()
             return dict(row) if row else None
 
 
-def mark_email_verified(user_id: str) -> bool:
-    """Mark user_id verified and clear any pending verification code."""
+def delete_pending_signup(email: str) -> None:
     if not is_db_configured():
-        return False
+        return
     _ensure_schema()
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE users
-                SET email_verified = TRUE,
-                    verification_code_hash = NULL,
-                    verification_code_expires_at = NULL,
-                    verification_code_attempts = 0
-                WHERE id = %s
-                """,
-                (user_id,),
-            )
-            return cur.rowcount > 0
+            cur.execute("DELETE FROM pending_signups WHERE email = %s", (email,))
 
 
 def get_user_by_id(user_id: str) -> dict | None:

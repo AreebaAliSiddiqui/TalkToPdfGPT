@@ -1,4 +1,4 @@
-"""Email verification with 6-digit codes (PR #45 follow-up)."""
+"""Email verification: accounts are only created after the emailed 6-digit code is confirmed."""
 from datetime import datetime, timedelta, timezone
 import smtplib
 import sys
@@ -19,10 +19,15 @@ _STORE_FUNCS = (
     "get_user_by_username",
     "get_user_by_id",
     "get_user_by_email",
-    "mark_email_verified",
-    "set_verification_code",
-    "consume_verification_attempt",
+    "save_pending_signup",
+    "update_pending_signup_details",
+    "refresh_pending_code",
+    "get_pending_signup",
+    "consume_pending_attempt",
+    "delete_pending_signup",
 )
+
+EMAIL = "alice@example.com"
 
 
 def _patch_store(monkeypatch, store):
@@ -33,7 +38,7 @@ def _patch_store(monkeypatch, store):
 
 @pytest.fixture
 def verify_app(monkeypatch):
-    """Auth + email verification enabled, with an in-memory user store and outbox."""
+    """Auth + email verification enabled, with an in-memory store and outbox."""
     store = FakeUserStore()
     _patch_store(monkeypatch, store)
     monkeypatch.setenv("SMTP_HOST", "smtp.test")
@@ -56,160 +61,199 @@ def verify_app(monkeypatch):
             app.config.pop(key, None)
 
 
-def _register(client, username="alice", email="Alice@Example.com", password="correct-horse"):
+def _signup(client, username="alice", email="Alice@Example.com", password="correct-horse"):
     return client.post("/auth/register", json={"username": username, "email": email, "password": password})
 
 
-def _verify(client, code, identifier="alice"):
-    return client.post("/auth/verify-code", json={"identifier": identifier, "code": code})
+def _verify(client, code, email=EMAIL):
+    return client.post("/auth/verify-code", json={"email": email, "code": code})
 
 
 def _wrong(code):
     return f"{(int(code) + 1) % 1_000_000:06d}"
 
 
-def test_register_requires_valid_email(verify_app):
+def test_signup_requires_valid_email(verify_app):
     client = app.test_client()
     resp = client.post("/auth/register", json={"username": "alice", "password": "correct-horse"})
     assert resp.status_code == 400 and "Email is required" in resp.get_json()["error"]
-    assert _register(client, email="not-an-email").status_code == 400
+    assert _signup(client, email="not-an-email").status_code == 400
 
 
-def test_register_emails_code_and_does_not_sign_in(verify_app):
+def test_signup_creates_no_account_until_code_confirmed(verify_app):
     store, outbox = verify_app
     client = app.test_client()
-    resp = _register(client)
-    assert resp.status_code == 201
+    resp = _signup(client)
+    assert resp.status_code == 202
     body = resp.get_json()
     assert body["verification_required"] is True and body["email_sent"] is True
     assert body["email"] == "a****@example.com"
     assert "token" not in body
+
+    # The core guarantee: nothing exists in users yet, and nobody is signed in.
+    assert store.by_name == {}
     assert client.get("/auth/me").status_code == 401
+    assert client.post("/auth/login", json={"username": "alice", "password": "correct-horse"}).status_code == 401
 
     assert len(outbox) == 1
     sent = outbox[0]
-    assert sent["to"] == "alice@example.com"
+    assert sent["to"] == EMAIL and sent["ttl"] == 15
     assert len(sent["code"]) == 6 and sent["code"].isdigit()
-    assert sent["ttl"] == 15
-    # Only a keyed hash is stored, never the code itself.
-    stored = store.by_name["alice"]["verification_code_hash"]
-    assert stored and sent["code"] not in stored
+    stored = store.pending[EMAIL]["code_hash"]
+    assert stored and sent["code"] not in stored  # only a keyed hash is kept
 
 
-def test_duplicate_email_rejected(verify_app):
-    client = app.test_client()
-    assert _register(client).status_code == 201
-    resp = _register(client, username="alice2", email="ALICE@example.com")
-    assert resp.status_code == 409 and "email already exists" in resp.get_json()["error"]
-
-
-def test_correct_code_verifies_and_signs_in(verify_app):
+def test_correct_code_creates_verified_account_and_signs_in(verify_app):
     store, outbox = verify_app
     client = app.test_client()
-    _register(client)
-
-    resp = client.post("/auth/login", json={"username": "alice", "password": "correct-horse"})
-    assert resp.status_code == 403 and resp.get_json()["code"] == "email_unverified"
-    # Wrong password still says "invalid", so the 403 never leaks account state.
-    assert client.post("/auth/login", json={"username": "alice", "password": "wrong-pass"}).status_code == 401
-
+    _signup(client)
     code = outbox[0]["code"]
-    ok = _verify(client, f"{code[:3]} {code[3:]}", identifier="alice@example.com")  # spaces and email allowed
-    assert ok.status_code == 200
-    assert ok.get_json()["user"]["username"] == "alice" and ok.get_json()["token"]
+
+    resp = _verify(client, f"{code[:3]} {code[3:]}", email="ALICE@example.com")  # spaces / case tolerated
+    assert resp.status_code == 201
+    assert resp.get_json()["user"]["username"] == "alice" and resp.get_json()["token"]
+    assert store.by_name["alice"]["email"] == EMAIL
     assert store.by_name["alice"]["email_verified"] is True
-    assert store.by_name["alice"]["verification_code_hash"] is None
+    assert EMAIL not in store.pending
     assert client.get("/auth/me").status_code == 200
 
-    # The code is single-use, and normal login now works.
+    # Single use, and normal sign-in (by username or email) works afterwards.
     assert _verify(app.test_client(), code).status_code == 400
-    assert app.test_client().post("/auth/login", json={"username": "alice", "password": "correct-horse"}).status_code == 200
+    login = app.test_client().post("/auth/login", json={"username": EMAIL, "password": "correct-horse"})
+    assert login.status_code == 200
+
+
+def test_unverified_signup_does_not_block_the_real_owner(verify_app):
+    store, outbox = verify_app
+    # Someone signs up with alice's email but never gets the code...
+    _signup(app.test_client(), username="squatter", password="squatter-pass")
+    # ...alice can still sign up with her own email and username of choice.
+    resp = _signup(app.test_client(), username="alice")
+    assert resp.status_code == 202
+    assert store.pending[EMAIL]["username"] == "alice"
+
+    app.config["EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS"] = 0
+    _signup(app.test_client(), username="alice")
+    assert _verify(app.test_client(), outbox[-1]["code"]).status_code == 201
+    assert list(store.by_name) == ["alice"]
+
+
+def test_pending_username_is_not_reserved(verify_app):
+    store, outbox = verify_app
+    _signup(app.test_client(), username="alice", email="first@example.com")
+    resp = _signup(app.test_client(), username="alice", email="second@example.com")
+    assert resp.status_code == 202  # neither pending sign-up owns "alice" yet
+
+
+def test_conflict_at_completion_when_username_taken_meanwhile(verify_app):
+    store, outbox = verify_app
+    _signup(app.test_client(), username="alice", email="first@example.com")
+    first_code = outbox[-1]["code"]
+    _signup(app.test_client(), username="alice", email="second@example.com")
+    second_code = outbox[-1]["code"]
+
+    assert _verify(app.test_client(), second_code, email="second@example.com").status_code == 201
+    resp = _verify(app.test_client(), first_code, email="first@example.com")
+    assert resp.status_code == 409 and resp.get_json()["code"] == "signup_conflict"
+    assert "first@example.com" not in store.pending
+
+
+def test_existing_accounts_still_rejected_at_signup(verify_app):
+    store, outbox = verify_app
+    store.create_user("alice", "hash", email=EMAIL, email_verified=True)
+    assert _signup(app.test_client()).status_code == 409
+    resp = _signup(app.test_client(), username="alice2")
+    assert resp.status_code == 409 and "email already exists" in resp.get_json()["error"]
+    assert outbox == []
 
 
 def test_wrong_codes_lock_after_max_attempts(verify_app):
     store, outbox = verify_app
     client = app.test_client()
-    _register(client)
+    _signup(client)
     code = outbox[0]["code"]
-
     for _ in range(5):
         resp = _verify(client, _wrong(code))
         assert resp.status_code == 400 and resp.get_json()["code"] == "invalid_code"
-    # Even the right code is refused once the attempts are used up.
-    resp = _verify(client, code)
-    assert resp.get_json()["code"] == "code_locked"
-    assert store.by_name["alice"]["email_verified"] is False
+    assert _verify(client, code).get_json()["code"] == "code_locked"
+    assert store.by_name == {}
 
 
 def test_malformed_codes_do_not_use_attempts(verify_app):
     store, outbox = verify_app
     client = app.test_client()
-    _register(client)
+    _signup(client)
     for bad in ("", "12345", "abcdef", "1234567"):
         assert _verify(client, bad).get_json()["code"] == "invalid_code"
-    assert store.by_name["alice"]["verification_code_attempts"] == 0
+    assert store.pending[EMAIL]["attempts"] == 0
 
 
 def test_expired_code_rejected(verify_app):
     store, outbox = verify_app
     client = app.test_client()
-    _register(client)
-    store.by_name["alice"]["verification_code_expires_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+    _signup(client)
+    store.pending[EMAIL]["expires_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
     resp = _verify(client, outbox[0]["code"])
     assert resp.status_code == 400 and resp.get_json()["code"] == "code_expired"
+    assert store.by_name == {}
 
 
-def test_unknown_or_verified_accounts_get_generic_error(verify_app):
+def test_unknown_email_gets_generic_error(verify_app):
+    assert _verify(app.test_client(), "123456", email="nobody@example.com").get_json()["code"] == "invalid_code"
+
+
+def test_signing_up_again_within_cooldown_keeps_code_but_updates_details(verify_app):
     store, outbox = verify_app
-    client = app.test_client()
-    assert _verify(client, "123456", identifier="nobody").get_json()["code"] == "invalid_code"
-    _register(client)
-    store.by_name["alice"]["email_verified"] = True
-    assert _verify(client, outbox[0]["code"]).get_json()["code"] == "invalid_code"
+    _signup(app.test_client(), username="alice", password="first-password")
+    resp = _signup(app.test_client(), username="alice_b", password="second-password")
+    assert resp.status_code == 202 and resp.get_json()["email_sent"] is True
+    assert len(outbox) == 1  # no second email inside the cooldown
+    assert store.pending[EMAIL]["username"] == "alice_b"
+
+    assert _verify(app.test_client(), outbox[0]["code"]).status_code == 201
+    assert "alice_b" in store.by_name
+    ok = app.test_client().post("/auth/login", json={"username": "alice_b", "password": "second-password"})
+    assert ok.status_code == 200
 
 
 def test_resend_replaces_code_with_cooldown(verify_app):
     store, outbox = verify_app
     client = app.test_client()
-    _register(client)
+    _signup(client)
     first = outbox[0]["code"]
 
-    # Within the cooldown nothing is sent, but the response is the same.
-    resp = client.post("/auth/resend-verification", json={"identifier": "alice"})
-    assert resp.status_code == 200 and len(outbox) == 1
+    resp = client.post("/auth/resend-verification", json={"email": EMAIL})
+    assert resp.status_code == 200 and len(outbox) == 1  # cooldown: nothing sent
 
     app.config["EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS"] = 0
-    resp = client.post("/auth/resend-verification", json={"identifier": "alice@example.com"})
+    resp = client.post("/auth/resend-verification", json={"email": "ALICE@example.com"})
     assert resp.status_code == 200 and len(outbox) == 2
     second = outbox[1]["code"]
-
     if first != second:
         assert _verify(client, first).get_json()["code"] == "invalid_code"
-    assert _verify(client, second).status_code == 200
+    assert _verify(client, second).status_code == 201
 
 
 def test_resend_is_generic_and_rate_limited(verify_app):
     store, outbox = verify_app
     client = app.test_client()
     app.config["EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS"] = 0
-    _register(client)
+    _signup(client)
     outbox.clear()
 
-    for identifier in ("alice", "nobody@example.com"):
-        resp = client.post("/auth/resend-verification", json={"identifier": identifier})
+    for email in (EMAIL, "nobody@example.com"):
+        resp = client.post("/auth/resend-verification", json={"email": email})
         assert resp.status_code == 200
-        assert "If that account still needs verifying" in resp.get_json()["message"]
-    assert [m["to"] for m in outbox] == ["alice@example.com"]
-
-    store.by_name["alice"]["email_verified"] = True
-    client.post("/auth/resend-verification", json={"identifier": "alice"})
-    assert len(outbox) == 1  # verified accounts get nothing
+        assert "If a sign-up is waiting for that email" in resp.get_json()["message"]
+    assert [m["to"] for m in outbox] == [EMAIL]
 
     app.config["ENABLE_RATE_LIMIT_IN_TESTS"] = True
     try:
         app_module.resend_limiter.reset()
-        codes = [client.post("/auth/resend-verification", json={"identifier": "x"}).status_code for _ in range(4)]
-        assert codes == [200, 200, 200, 429]
+        codes = [client.post("/auth/resend-verification", json={"email": "x@y.zz"}).status_code for _ in range(6)]
+        assert codes == [200] * 5 + [429]
+        # Sign-ups share the same email-sending budget.
+        assert _signup(client, username="bob", email="bob@example.com").status_code == 429
     finally:
         app.config.pop("ENABLE_RATE_LIMIT_IN_TESTS", None)
         app_module.resend_limiter.reset()
@@ -219,30 +263,30 @@ def test_verify_code_rate_limited_per_ip(verify_app):
     client = app.test_client()
     app.config["ENABLE_RATE_LIMIT_IN_TESTS"] = True
     try:
-        codes = [_verify(client, "000000", identifier="nobody").status_code for _ in range(21)]
+        codes = [_verify(client, "000000", email="nobody@example.com").status_code for _ in range(21)]
         assert codes[:20] == [400] * 20 and codes[20] == 429
     finally:
         app.config.pop("ENABLE_RATE_LIMIT_IN_TESTS", None)
         app_module.verify_code_limiter.reset()
 
 
-def test_send_failure_still_creates_account(verify_app, monkeypatch):
-    store, _ = verify_app
+def test_send_failure_reported_and_retryable(verify_app, monkeypatch):
+    store, outbox = verify_app
 
     def boom(*args):
         raise mailer.MailError("smtp down")
 
     monkeypatch.setattr(app_module, "send_verification_code_email", boom)
-    resp = _register(app.test_client())
-    assert resp.status_code == 201 and resp.get_json()["email_sent"] is False
-    assert "alice" in store.by_name
+    resp = _signup(app.test_client())
+    assert resp.status_code == 202 and resp.get_json()["email_sent"] is False
+    assert store.by_name == {} and EMAIL in store.pending
 
 
-def test_legacy_users_without_email_can_still_sign_in(verify_app):
+def test_existing_users_sign_in_normally(verify_app):
     store, _ = verify_app
     from werkzeug.security import generate_password_hash
 
-    store.create_user("oldtimer", generate_password_hash("correct-horse"))
+    store.create_user("oldtimer", generate_password_hash("correct-horse"))  # no email, unverified
     resp = app.test_client().post("/auth/login", json={"username": "oldtimer", "password": "correct-horse"})
     assert resp.status_code == 200
 
@@ -255,8 +299,9 @@ def test_verification_off_without_smtp(monkeypatch):
         client = app.test_client()
         resp = client.post("/auth/register", json={"username": "bob", "password": "correct-horse"})
         assert resp.status_code == 201 and resp.get_json()["token"]
-        assert client.post("/auth/resend-verification", json={"identifier": "bob"}).status_code == 404
-        assert client.post("/auth/verify-code", json={"identifier": "bob", "code": "123456"}).status_code == 404
+        assert "bob" in store.by_name
+        assert client.post("/auth/resend-verification", json={"email": "b@x.io"}).status_code == 404
+        assert client.post("/auth/verify-code", json={"email": "b@x.io", "code": "123456"}).status_code == 404
         assert b'id="auth-email"' not in client.get("/login").data
     finally:
         app.config["AUTH_ENABLED"] = False

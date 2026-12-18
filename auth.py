@@ -5,8 +5,9 @@ session cookie set by /auth/login; API clients may instead send the token return
 by /auth/login as `Authorization: Bearer <token>`.
 
 When SMTP is configured (see mailer.py) and EMAIL_VERIFICATION_REQUIRED is true,
-new accounts must confirm their email address with a 6-digit emailed code before
-they can sign in.
+sign-up is two-step: details are held as a *pending* sign-up and the account is
+only created once the 6-digit code emailed to that address is entered. Unverified
+sign-ups therefore never reserve a username or email.
 """
 from datetime import datetime, timezone
 import hashlib
@@ -27,13 +28,16 @@ from config import (
     EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS,
 )
 from db.database import (
-    consume_verification_attempt,
+    consume_pending_attempt,
     create_user,
+    delete_pending_signup,
+    get_pending_signup,
     get_user_by_email,
     get_user_by_id,
     get_user_by_username,
-    mark_email_verified,
-    set_verification_code,
+    refresh_pending_code,
+    save_pending_signup,
+    update_pending_signup_details,
 )
 from mailer import is_mail_configured
 from security import extract_bearer_token
@@ -110,11 +114,20 @@ def public_user(user: dict) -> dict:
     return {"id": user["id"], "username": user["username"], "email": user.get("email")}
 
 
-def register_user(username, password, email=None) -> dict:
+def _validate_new_account(username, password, email) -> tuple[str, str, str | None]:
+    """Validate sign-up input and check the username/email aren't used by a real account."""
     username, password = _validate_credentials(username, password)
     email = _validate_email(email)
+    if get_user_by_username(username) is not None:
+        raise AuthError("Username is already taken.")
     if email and get_user_by_email(email) is not None:
         raise AuthError("An account with this email already exists.")
+    return username, password, email
+
+
+def register_user(username, password, email=None) -> dict:
+    """Create an account immediately (used when email verification is off)."""
+    username, password, email = _validate_new_account(username, password, email)
     user = create_user(username, generate_password_hash(password), email=email)
     if user is None:
         raise AuthError("Username is already taken.")
@@ -122,7 +135,7 @@ def register_user(username, password, email=None) -> dict:
 
 
 def authenticate(identifier, password) -> dict | None:
-    """Check a username-or-email and password. Returns the user row (with email_verified) or None."""
+    """Check a username-or-email and password. Returns the user or None."""
     identifier = identifier.strip() if isinstance(identifier, str) else ""
     password = password if isinstance(password, str) else ""
     if not identifier:
@@ -136,25 +149,10 @@ def authenticate(identifier, password) -> dict | None:
         return None
     if not check_password_hash(user["password_hash"], password):
         return None
-    return {
-        "id": user["id"],
-        "username": user["username"],
-        "email": user.get("email"),
-        "email_verified": bool(user.get("email_verified")),
-    }
+    return {"id": user["id"], "username": user["username"], "email": user.get("email")}
 
 
-def needs_email_verification(user: dict) -> bool:
-    """Accounts created before verification existed (no email) are not blocked."""
-    return is_email_verification_enabled() and bool(user.get("email")) and not user.get("email_verified")
-
-
-def find_user_for_resend(identifier) -> dict | None:
-    identifier = identifier.strip() if isinstance(identifier, str) else ""
-    if not identifier:
-        return None
-    return get_user_by_email(identifier) if "@" in identifier else get_user_by_username(identifier)
-
+# ---------------------------------------------------------------- pending sign-ups
 
 def _config(name: str, default):
     return current_app.config.get(name, default)
@@ -164,15 +162,19 @@ def code_ttl_seconds() -> int:
     return int(_config("EMAIL_VERIFICATION_CODE_TTL_SECONDS", EMAIL_VERIFICATION_CODE_TTL_SECONDS))
 
 
-def _hash_code(user_id: str, code: str) -> str:
-    # Keyed hash tied to the user, so a leaked users table doesn't reveal pending codes.
+def _hash_code(email: str, code: str) -> str:
+    # Keyed hash tied to the address, so a leaked table doesn't reveal pending codes.
     key = (current_app.secret_key or "").encode("utf-8")
-    return hmac.new(key, f"{user_id}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.new(key, f"{email}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def resend_wait_seconds(user: dict) -> int:
-    """Seconds until another code may be sent to this user (0 = now)."""
-    sent_at = user.get("verification_code_sent_at")
+def _new_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def resend_wait_seconds(pending: dict | None) -> int:
+    """Seconds until another code may be emailed for this pending sign-up (0 = now)."""
+    sent_at = (pending or {}).get("sent_at")
     if not sent_at:
         return 0
     if sent_at.tzinfo is None:
@@ -182,33 +184,63 @@ def resend_wait_seconds(user: dict) -> int:
     return max(0, int(cooldown - elapsed + 0.999))
 
 
-def issue_verification_code(user: dict) -> str:
-    """Create, store (hashed) and return a fresh 6-digit code for user."""
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    set_verification_code(user["id"], _hash_code(user["id"], code), code_ttl_seconds())
-    return code
+def start_signup(username, password, email) -> dict:
+    """Validate and hold a sign-up until its email is confirmed. No account is created here.
 
-
-def check_verification_code(user: dict, code) -> str:
-    """Check a submitted code and mark the account verified on success.
-
-    Returns "verified", "invalid", "expired" or "locked" (too many attempts / no code pending).
+    Returns {"email", "username", "code"}; code is None when one was sent moments ago
+    (the earlier code stays valid and the new details replace the old ones).
     """
+    username, password, email = _validate_new_account(username, password, email)
+    password_hash = generate_password_hash(password)
+    pending = get_pending_signup(email)
+    if pending and not pending["expired"] and resend_wait_seconds(pending) > 0:
+        update_pending_signup_details(email, username, password_hash)
+        return {"email": email, "username": username, "code": None}
+    code = _new_code()
+    save_pending_signup(email, username, password_hash, _hash_code(email, code), code_ttl_seconds())
+    return {"email": email, "username": username, "code": code}
+
+
+def resend_signup_code(email) -> dict | None:
+    """Issue a new code for a pending sign-up. Returns {"email", "username", "code"} or None."""
+    email = normalize_email(email)
+    pending = get_pending_signup(email) if email else None
+    if not pending or resend_wait_seconds(pending) > 0:
+        return None
+    code = _new_code()
+    if not refresh_pending_code(email, _hash_code(email, code), code_ttl_seconds()):
+        return None
+    return {"email": email, "username": pending["username"], "code": code}
+
+
+def complete_signup(email, code) -> tuple[str, dict | None]:
+    """Check the emailed code and, if right, create the (verified) account.
+
+    Returns (result, user) where result is "verified", "invalid", "expired", "locked"
+    or "taken" (the username/email was claimed by someone else in the meantime).
+    """
+    email = normalize_email(email)
     code = code.strip().replace(" ", "") if isinstance(code, str) else ""
-    if not _CODE_RE.match(code):
-        return "invalid"
-    state = consume_verification_attempt(user["id"])
+    if not email or not _CODE_RE.match(code):
+        return "invalid", None
+    state = consume_pending_attempt(email)
     if state is None:
-        return "locked"
+        return "invalid", None
     max_attempts = int(_config("EMAIL_VERIFICATION_MAX_ATTEMPTS", EMAIL_VERIFICATION_MAX_ATTEMPTS))
     if state["attempts"] > max_attempts:
-        return "locked"
+        return "locked", None
     if state["expired"]:
-        return "expired"
-    if not hmac.compare_digest(state["code_hash"], _hash_code(user["id"], code)):
-        return "invalid"
-    mark_email_verified(user["id"])
-    return "verified"
+        return "expired", None
+    if not hmac.compare_digest(state["code_hash"], _hash_code(email, code)):
+        return "invalid", None
+
+    user = None
+    if get_user_by_email(email) is None:
+        user = create_user(state["username"], state["password_hash"], email=email, email_verified=True)
+    delete_pending_signup(email)
+    if user is None:
+        return "taken", None
+    return "verified", user
 
 
 def login_session(user: dict) -> None:

@@ -11,21 +11,19 @@ from flask import Flask, Response, g, jsonify, redirect, render_template, reques
 from auth import (
     AuthError,
     authenticate,
-    check_verification_code,
     code_ttl_seconds,
+    complete_signup,
     current_owner_id,
-    find_user_for_resend,
     is_auth_enabled,
     is_email_verification_enabled,
     issue_token,
-    issue_verification_code,
     login_session,
     logout_session,
-    needs_email_verification,
     public_user,
     register_user,
-    resend_wait_seconds,
+    resend_signup_code,
     resolve_current_user,
+    start_signup,
 )
 from config import (
     API_AUTH_TOKEN,
@@ -107,8 +105,9 @@ NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF
 
 _PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations")
 _RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream", "/auth/login", "/auth/register")
-# Verification emails are a spam vector, so resends get a much tighter per-IP limit.
-resend_limiter = SlidingWindowRateLimiter(max_requests=3, window_seconds=600)
+# Verification emails are a spam vector, so sign-ups and resends that send email
+# share a much tighter per-IP limit.
+resend_limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=600)
 # Per-account attempts are capped too; this stops one IP guessing codes across many accounts.
 verify_code_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=600)
 
@@ -283,11 +282,12 @@ def _mask_email(email: str | None) -> str | None:
     return f"{local[:1]}{'*' * max(1, min(len(local) - 1, 6))}@{domain}"
 
 
-def _send_verification(user: dict) -> bool:
-    """Email a fresh 6-digit code to user; returns False (and logs) if sending failed."""
-    code = issue_verification_code(user)
+def _send_code(pending: dict) -> bool:
+    """Email a pending sign-up its code; returns False (and logs) if sending failed."""
     try:
-        send_verification_code_email(user["email"], user["username"], code, max(1, code_ttl_seconds() // 60))
+        send_verification_code_email(
+            pending["email"], pending["username"], pending["code"], max(1, code_ttl_seconds() // 60)
+        )
         return True
     except MailError:
         return False
@@ -311,6 +311,31 @@ def auth_register():
     if unavailable:
         return unavailable
     data = _auth_data()
+
+    if is_email_verification_enabled():
+        if _rate_limit_enforced() and not resend_limiter.is_allowed(request.remote_addr or "unknown"):
+            return jsonify({"error": "Too many sign-up attempts. Please wait a few minutes and try again."}), 429
+        try:
+            pending = start_signup(data.get("username"), data.get("password"), data.get("email"))
+        except AuthError as e:
+            status = 409 if ("taken" in str(e) or "already exists" in str(e)) else 400
+            return jsonify({"error": str(e)}), status
+        except Exception:
+            logger.exception("Starting sign-up failed")
+            return jsonify({"error": "Unable to start sign-up."}), 500
+        # A code sent moments ago is still valid, so don't send another.
+        sent = _send_code(pending) if pending["code"] else True
+        return jsonify({
+            "verification_required": True,
+            "email_sent": sent,
+            "email": _mask_email(pending["email"]),
+            "message": (
+                "Enter the 6-digit code we emailed you to finish creating your account."
+                if sent else
+                "We couldn't send the verification email. Try resending the code."
+            ),
+        }), 202
+
     try:
         user = register_user(data.get("username"), data.get("password"), email=data.get("email"))
     except AuthError as e:
@@ -319,20 +344,6 @@ def auth_register():
     except Exception:
         logger.exception("User registration failed")
         return jsonify({"error": "Unable to create account."}), 500
-
-    if is_email_verification_enabled():
-        sent = _send_verification(user)
-        return jsonify({
-            "verification_required": True,
-            "email_sent": sent,
-            "email": _mask_email(user["email"]),
-            "message": (
-                "Account created. Enter the 6-digit code we emailed you."
-                if sent else
-                "Account created, but we couldn't send the verification email. Try resending the code."
-            ),
-        }), 201
-
     login_session(user)
     return jsonify({"user": public_user(user), "token": issue_token(user["id"])}), 201
 
@@ -350,12 +361,6 @@ def auth_login():
         return jsonify({"error": "Unable to sign in."}), 500
     if user is None:
         return jsonify({"error": "Invalid username or password."}), 401
-    if needs_email_verification(user):
-        return jsonify({
-            "error": "Please verify your email address before signing in.",
-            "code": "email_unverified",
-            "email": _mask_email(user["email"]),
-        }), 403
     login_session(user)
     return jsonify({"user": public_user(user), "token": issue_token(user["id"])})
 
@@ -371,24 +376,24 @@ def auth_resend_verification():
         return jsonify({"error": "Too many requests. Please wait a few minutes and try again."}), 429
 
     data = _auth_data()
-    identifier = data.get("identifier") or data.get("email") or data.get("username")
     try:
-        user = find_user_for_resend(identifier)
-        if user and needs_email_verification(user) and resend_wait_seconds(user) == 0:
-            _send_verification(user)
+        pending = resend_signup_code(data.get("email"))
+        if pending:
+            _send_code(pending)
     except Exception:
         logger.exception("Resending verification code failed")
-    # Same answer whether or not the account exists, so this can't be used to probe for users.
+    # Same answer whether or not a sign-up is pending, so this can't be used to probe emails.
     return jsonify({
-        "message": "If that account still needs verifying, we've emailed a new code.",
+        "message": "If a sign-up is waiting for that email, we've sent a new code.",
         "cooldown_seconds": app.config.get("EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS", 60),
     })
 
 
 _CODE_ERRORS = {
-    "invalid": ("invalid_code", "That code isn't right. Check the email and try again."),
-    "expired": ("code_expired", "This code has expired. Request a new one."),
-    "locked": ("code_locked", "Too many attempts. Request a new code."),
+    "invalid": (400, "invalid_code", "That code isn't right. Check the email and try again."),
+    "expired": (400, "code_expired", "This code has expired. Request a new one."),
+    "locked": (400, "code_locked", "Too many attempts. Request a new code."),
+    "taken": (409, "signup_conflict", "That username or email was just taken. Please sign up again with different details."),
 }
 
 
@@ -403,23 +408,18 @@ def auth_verify_code():
         return jsonify({"error": "Too many attempts. Please wait a few minutes and try again."}), 429
 
     data = _auth_data()
-    identifier = data.get("identifier") or data.get("email") or data.get("username")
     try:
-        user = find_user_for_resend(identifier)
-        if user is None or not needs_email_verification(user):
-            result = "invalid"
-        else:
-            result = check_verification_code(user, data.get("code"))
+        result, user = complete_signup(data.get("email"), data.get("code"))
     except Exception:
         logger.exception("Verification code check failed")
         return jsonify({"error": "Unable to verify right now. Please try again."}), 500
 
     if result != "verified":
-        code, message = _CODE_ERRORS[result]
-        return jsonify({"error": message, "code": code}), 400
+        status, code, message = _CODE_ERRORS[result]
+        return jsonify({"error": message, "code": code}), status
 
     login_session(user)
-    return jsonify({"user": public_user(user), "token": issue_token(user["id"])})
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"])}), 201
 
 
 @app.route("/auth/logout", methods=["POST"])
