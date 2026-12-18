@@ -301,6 +301,29 @@ AUTH_TOKEN_MAX_AGE_SECONDS=604800     # optional, API token lifetime (default 7 
 - Every document chunk (Chroma / pgvector metadata) and every `documents` / `conversations` row is tagged with `owner_id`. Listing, querying, previewing, renaming and deleting are scoped to the signed-in user; other users' IDs return `404`, unauthenticated requests return `401`.
 - Documents ingested before auth was enabled have no owner and are not visible to any account.
 
+#### Email verification (optional)
+
+Configure any SMTP relay (for example Brevo's free plan: 300 emails/day, no credit card) and new accounts must confirm their email before signing in:
+
+```env
+SMTP_HOST=smtp-relay.brevo.com
+SMTP_PORT=587                         # 465 = implicit TLS, anything else = STARTTLS
+SMTP_USERNAME=<SMTP login>
+SMTP_PASSWORD=<SMTP key>
+MAIL_FROM=<verified sender address>
+MAIL_FROM_NAME=Talk to PDF            # optional
+EMAIL_VERIFICATION_REQUIRED=true      # default; set false to keep SMTP but skip verification
+EMAIL_VERIFICATION_CODE_TTL_SECONDS=900          # optional, code lifetime (15 min)
+EMAIL_VERIFICATION_MAX_ATTEMPTS=5                # optional, wrong guesses allowed per code
+EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS=60    # optional, minimum gap between codes per account
+```
+
+- Sign-up asks for an email and sends a 6-digit code. Until it's entered, `/auth/login` returns `403` with `"code": "email_unverified"`.
+- `POST /auth/verify-code` with `{"identifier": "<username or email>", "code": "123456"}` verifies the account and signs the user in. Codes are stored only as keyed hashes, expire after 15 minutes, and allow 5 attempts.
+- `POST /auth/resend-verification` with `{"identifier": ...}` emails a new code and voids the old one (60 s cooldown per account, 3 requests per 10 minutes per IP, same response whether or not the account exists).
+- Users can sign in with their username or email. Accounts created before verification was enabled (no email) are not blocked.
+- Without `SMTP_HOST`/`MAIL_FROM`, verification is off and sign-up works as before.
+
 ## Current Status
 
 ### Application Development

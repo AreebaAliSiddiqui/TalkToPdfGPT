@@ -128,8 +128,24 @@ def init_db() -> bool:
         id TEXT PRIMARY KEY,
         username TEXT UNIQUE NOT NULL,
         password_hash TEXT NOT NULL,
+        email TEXT,
+        email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+        verification_code_hash TEXT,
+        verification_code_expires_at TIMESTAMPTZ,
+        verification_code_sent_at TIMESTAMPTZ,
+        verification_code_attempts INTEGER NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    -- Email verification migration for users tables created before it existed.
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_hash TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_expires_at TIMESTAMPTZ;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_sent_at TIMESTAMPTZ;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_code_attempts INTEGER NOT NULL DEFAULT 0;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower
+        ON users (LOWER(email)) WHERE email IS NOT NULL;
 
     -- Per-user ownership migration for databases created before owner_id existed.
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_id TEXT;
@@ -542,8 +558,8 @@ def save_cached_qa(
         logger.warning("Skipping Q&A cache write for key %s", cache_key, exc_info=True)
 
 
-def create_user(username: str, password_hash: str) -> dict | None:
-    """Insert a new user. Returns {'id', 'username'} or None if the username is taken."""
+def create_user(username: str, password_hash: str, email: str | None = None) -> dict | None:
+    """Insert a new user. Returns {'id', 'username', 'email'} or None if the username/email is taken."""
     if not is_db_configured():
         raise RuntimeError("DATABASE_URL is required for user accounts.")
     _ensure_schema()
@@ -552,16 +568,19 @@ def create_user(username: str, password_hash: str) -> dict | None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO users (id, username, password_hash)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (username) DO NOTHING
+                INSERT INTO users (id, username, password_hash, email)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 RETURNING id;
                 """,
-                (user_id, username, password_hash),
+                (user_id, username, password_hash, email),
             )
             if cur.fetchone() is None:
                 return None
-    return {"id": user_id, "username": username}
+    return {"id": user_id, "username": username, "email": email}
+
+
+_USER_COLUMNS = "id, username, password_hash, email, email_verified, verification_code_sent_at"
 
 
 def get_user_by_username(username: str) -> dict | None:
@@ -570,12 +589,87 @@ def get_user_by_username(username: str) -> dict | None:
     _ensure_schema()
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE username = %s", (username,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def get_user_by_email(email: str) -> dict | None:
+    if not is_db_configured() or not email:
+        return None
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE LOWER(email) = LOWER(%s)", (email,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def set_verification_code(user_id: str, code_hash: str, ttl_seconds: int) -> None:
+    """Store a new (hashed) verification code, replacing any previous one and resetting attempts."""
+    if not is_db_configured():
+        return
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, username, password_hash FROM users WHERE username = %s",
-                (username,),
+                """
+                UPDATE users
+                SET verification_code_hash = %s,
+                    verification_code_expires_at = NOW() + make_interval(secs => %s),
+                    verification_code_sent_at = NOW(),
+                    verification_code_attempts = 0
+                WHERE id = %s
+                """,
+                (code_hash, int(ttl_seconds), user_id),
+            )
+
+
+def consume_verification_attempt(user_id: str) -> dict | None:
+    """Atomically count one code attempt and return the stored code state.
+
+    Counting before comparing means concurrent guesses can never exceed the limit.
+    Returns {'code_hash', 'expired', 'attempts'} or None if no code is pending.
+    """
+    if not is_db_configured():
+        return None
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                UPDATE users
+                SET verification_code_attempts = verification_code_attempts + 1
+                WHERE id = %s AND verification_code_hash IS NOT NULL
+                RETURNING verification_code_hash AS code_hash,
+                          verification_code_expires_at <= NOW() AS expired,
+                          verification_code_attempts AS attempts
+                """,
+                (user_id,),
             )
             row = cur.fetchone()
             return dict(row) if row else None
+
+
+def mark_email_verified(user_id: str) -> bool:
+    """Mark user_id verified and clear any pending verification code."""
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE users
+                SET email_verified = TRUE,
+                    verification_code_hash = NULL,
+                    verification_code_expires_at = NULL,
+                    verification_code_attempts = 0
+                WHERE id = %s
+                """,
+                (user_id,),
+            )
+            return cur.rowcount > 0
 
 
 def get_user_by_id(user_id: str) -> dict | None:

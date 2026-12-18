@@ -2,6 +2,7 @@
 import io
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,15 +22,62 @@ class FakeUserStore:
     def __init__(self):
         self.by_name = {}
 
-    def create_user(self, username, password_hash):
-        if username in self.by_name:
+    def create_user(self, username, password_hash, email=None):
+        if username in self.by_name or (email and self.get_user_by_email(email)):
             return None
-        user = {"id": str(uuid.uuid4()), "username": username, "password_hash": password_hash}
+        user = {
+            "id": str(uuid.uuid4()),
+            "username": username,
+            "password_hash": password_hash,
+            "email": email,
+            "email_verified": False,
+            "verification_code_hash": None,
+            "verification_code_expires_at": None,
+            "verification_code_sent_at": None,
+            "verification_code_attempts": 0,
+        }
         self.by_name[username] = user
-        return {"id": user["id"], "username": username}
+        return {"id": user["id"], "username": username, "email": email}
 
     def get_user_by_username(self, username):
         return self.by_name.get(username)
+
+    def get_user_by_email(self, email):
+        for user in self.by_name.values():
+            if user["email"] and user["email"].lower() == (email or "").lower():
+                return user
+        return None
+
+    def _by_id(self, user_id):
+        return next((u for u in self.by_name.values() if u["id"] == user_id), None)
+
+    def set_verification_code(self, user_id, code_hash, ttl_seconds):
+        user = self._by_id(user_id)
+        now = datetime.now(timezone.utc)
+        user.update(
+            verification_code_hash=code_hash,
+            verification_code_expires_at=now + timedelta(seconds=ttl_seconds),
+            verification_code_sent_at=now,
+            verification_code_attempts=0,
+        )
+
+    def consume_verification_attempt(self, user_id):
+        user = self._by_id(user_id)
+        if not user or not user["verification_code_hash"]:
+            return None
+        user["verification_code_attempts"] += 1
+        return {
+            "code_hash": user["verification_code_hash"],
+            "expired": user["verification_code_expires_at"] <= datetime.now(timezone.utc),
+            "attempts": user["verification_code_attempts"],
+        }
+
+    def mark_email_verified(self, user_id):
+        user = self._by_id(user_id)
+        if not user:
+            return False
+        user.update(email_verified=True, verification_code_hash=None, verification_code_expires_at=None)
+        return True
 
     def get_user_by_id(self, user_id):
         for user in self.by_name.values():
@@ -44,6 +92,10 @@ def auth_app(monkeypatch):
     monkeypatch.setattr("auth.create_user", store.create_user)
     monkeypatch.setattr("auth.get_user_by_username", store.get_user_by_username)
     monkeypatch.setattr("auth.get_user_by_id", store.get_user_by_id)
+    monkeypatch.setattr("auth.get_user_by_email", store.get_user_by_email)
+    monkeypatch.setattr("auth.mark_email_verified", store.mark_email_verified)
+    monkeypatch.setattr("auth.set_verification_code", store.set_verification_code)
+    monkeypatch.setattr("auth.consume_verification_attempt", store.consume_verification_attempt)
     monkeypatch.setattr("app.is_db_configured", lambda: True)
     app.config["AUTH_ENABLED"] = True
     app.config["TESTING"] = True

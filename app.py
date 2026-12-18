@@ -11,12 +11,20 @@ from flask import Flask, Response, g, jsonify, redirect, render_template, reques
 from auth import (
     AuthError,
     authenticate,
+    check_verification_code,
+    code_ttl_seconds,
     current_owner_id,
+    find_user_for_resend,
     is_auth_enabled,
+    is_email_verification_enabled,
     issue_token,
+    issue_verification_code,
     login_session,
     logout_session,
+    needs_email_verification,
+    public_user,
     register_user,
+    resend_wait_seconds,
     resolve_current_user,
 )
 from config import (
@@ -59,6 +67,7 @@ from generation.generator import (
 )
 from pipeline.ingest import ingest_pdf
 from retrieval.retriever import retrieve, retrieve_per_document
+from mailer import MailError, send_verification_code_email
 from security import SlidingWindowRateLimiter, is_valid_pdf_stream, verify_bearer_token
 from storage.pdf_store import render_pdf_page_png
 from vectorstore.chroma_store import (
@@ -98,6 +107,10 @@ NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF
 
 _PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations")
 _RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream", "/auth/login", "/auth/register")
+# Verification emails are a spam vector, so resends get a much tighter per-IP limit.
+resend_limiter = SlidingWindowRateLimiter(max_requests=3, window_seconds=600)
+# Per-account attempts are capped too; this stops one IP guessing codes across many accounts.
+verify_code_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=600)
 
 if AUTH_ENABLED and not is_db_configured():
     logger.error("AUTH_ENABLED=true but DATABASE_URL is not set; protected routes will return 503.")
@@ -248,14 +261,40 @@ def login_page():
         return redirect(url_for("home"))
     if is_db_configured() and resolve_current_user() is not None:
         return redirect(url_for("home"))
-    return render_template("login.html")
+    return render_template("login.html", email_verification=is_email_verification_enabled())
 
 
-def _auth_payload():
+def _auth_data() -> dict:
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         data = request.form.to_dict() if request.form else {}
+    return data
+
+
+def _auth_payload():
+    data = _auth_data()
     return data.get("username"), data.get("password")
+
+
+def _mask_email(email: str | None) -> str | None:
+    if not email or "@" not in email:
+        return None
+    local, domain = email.split("@", 1)
+    return f"{local[:1]}{'*' * max(1, min(len(local) - 1, 6))}@{domain}"
+
+
+def _send_verification(user: dict) -> bool:
+    """Email a fresh 6-digit code to user; returns False (and logs) if sending failed."""
+    code = issue_verification_code(user)
+    try:
+        send_verification_code_email(user["email"], user["username"], code, max(1, code_ttl_seconds() // 60))
+        return True
+    except MailError:
+        return False
+
+
+def _rate_limit_enforced() -> bool:
+    return not app.config.get("TESTING") or app.config.get("ENABLE_RATE_LIMIT_IN_TESTS")
 
 
 def _auth_unavailable():
@@ -271,17 +310,31 @@ def auth_register():
     unavailable = _auth_unavailable()
     if unavailable:
         return unavailable
-    username, password = _auth_payload()
+    data = _auth_data()
     try:
-        user = register_user(username, password)
+        user = register_user(data.get("username"), data.get("password"), email=data.get("email"))
     except AuthError as e:
-        status = 409 if "taken" in str(e) else 400
+        status = 409 if ("taken" in str(e) or "already exists" in str(e)) else 400
         return jsonify({"error": str(e)}), status
     except Exception:
         logger.exception("User registration failed")
         return jsonify({"error": "Unable to create account."}), 500
+
+    if is_email_verification_enabled():
+        sent = _send_verification(user)
+        return jsonify({
+            "verification_required": True,
+            "email_sent": sent,
+            "email": _mask_email(user["email"]),
+            "message": (
+                "Account created. Enter the 6-digit code we emailed you."
+                if sent else
+                "Account created, but we couldn't send the verification email. Try resending the code."
+            ),
+        }), 201
+
     login_session(user)
-    return jsonify({"user": user, "token": issue_token(user["id"])}), 201
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"])}), 201
 
 
 @app.route("/auth/login", methods=["POST"])
@@ -297,8 +350,76 @@ def auth_login():
         return jsonify({"error": "Unable to sign in."}), 500
     if user is None:
         return jsonify({"error": "Invalid username or password."}), 401
+    if needs_email_verification(user):
+        return jsonify({
+            "error": "Please verify your email address before signing in.",
+            "code": "email_unverified",
+            "email": _mask_email(user["email"]),
+        }), 403
     login_session(user)
-    return jsonify({"user": user, "token": issue_token(user["id"])})
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"])})
+
+
+@app.route("/auth/resend-verification", methods=["POST"])
+def auth_resend_verification():
+    unavailable = _auth_unavailable()
+    if unavailable:
+        return unavailable
+    if not is_email_verification_enabled():
+        return jsonify({"error": "Email verification is not enabled."}), 404
+    if _rate_limit_enforced() and not resend_limiter.is_allowed(request.remote_addr or "unknown"):
+        return jsonify({"error": "Too many requests. Please wait a few minutes and try again."}), 429
+
+    data = _auth_data()
+    identifier = data.get("identifier") or data.get("email") or data.get("username")
+    try:
+        user = find_user_for_resend(identifier)
+        if user and needs_email_verification(user) and resend_wait_seconds(user) == 0:
+            _send_verification(user)
+    except Exception:
+        logger.exception("Resending verification code failed")
+    # Same answer whether or not the account exists, so this can't be used to probe for users.
+    return jsonify({
+        "message": "If that account still needs verifying, we've emailed a new code.",
+        "cooldown_seconds": app.config.get("EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS", 60),
+    })
+
+
+_CODE_ERRORS = {
+    "invalid": ("invalid_code", "That code isn't right. Check the email and try again."),
+    "expired": ("code_expired", "This code has expired. Request a new one."),
+    "locked": ("code_locked", "Too many attempts. Request a new code."),
+}
+
+
+@app.route("/auth/verify-code", methods=["POST"])
+def auth_verify_code():
+    unavailable = _auth_unavailable()
+    if unavailable:
+        return unavailable
+    if not is_email_verification_enabled():
+        return jsonify({"error": "Email verification is not enabled."}), 404
+    if _rate_limit_enforced() and not verify_code_limiter.is_allowed(request.remote_addr or "unknown"):
+        return jsonify({"error": "Too many attempts. Please wait a few minutes and try again."}), 429
+
+    data = _auth_data()
+    identifier = data.get("identifier") or data.get("email") or data.get("username")
+    try:
+        user = find_user_for_resend(identifier)
+        if user is None or not needs_email_verification(user):
+            result = "invalid"
+        else:
+            result = check_verification_code(user, data.get("code"))
+    except Exception:
+        logger.exception("Verification code check failed")
+        return jsonify({"error": "Unable to verify right now. Please try again."}), 500
+
+    if result != "verified":
+        code, message = _CODE_ERRORS[result]
+        return jsonify({"error": message, "code": code}), 400
+
+    login_session(user)
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"])})
 
 
 @app.route("/auth/logout", methods=["POST"])
