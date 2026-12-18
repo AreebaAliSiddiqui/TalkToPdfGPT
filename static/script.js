@@ -3,6 +3,7 @@
 // ============================================================================
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const MAX_ZIP_BYTES = 10 * 1024 * 1024;
 const VALID_MODES = ["general", "research", "legal", "tutor", "json"];
 
 function safeJsonParse(key, fallback) {
@@ -938,16 +939,26 @@ function resetFileSelection() {
 
 function handleSelectedFile(file) {
     if (!file) { resetFileSelection(); return; }
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
+    const lowerName = file.name.toLowerCase();
+    const isPdf = lowerName.endsWith(".pdf");
+    const isZip = lowerName.endsWith(".zip");
+    if (!isPdf && !isZip) {
+        uploadForm.hidden = false;
+        toggleUploadBtn.setAttribute("aria-expanded", "true");
         uploadStatus.hidden = false;
         uploadStatus.className = "upload-status status-error";
-        uploadStatus.textContent = "Only PDF files are allowed.";
+        uploadStatus.textContent = "Only PDF or ZIP files are allowed.";
         return;
     }
-    if (file.size > MAX_PDF_BYTES) {
+    const limit = isZip ? MAX_ZIP_BYTES : MAX_PDF_BYTES;
+    if (file.size > limit) {
+        uploadForm.hidden = false;
+        toggleUploadBtn.setAttribute("aria-expanded", "true");
         uploadStatus.hidden = false;
         uploadStatus.className = "upload-status status-error";
-        uploadStatus.textContent = "PDF exceeds the 10 MB size limit.";
+        uploadStatus.textContent = isZip
+            ? "ZIP archive exceeds the 10 MB upload limit."
+            : "PDF exceeds the 10 MB size limit.";
         return;
     }
     uploadForm.hidden = false;
@@ -1058,8 +1069,19 @@ uploadForm.addEventListener("submit", (e) => {
         resetFileSelection();
         uploadForm.hidden = true;
         toggleUploadBtn.setAttribute("aria-expanded", "false");
-        showToast("PDF indexed and selected");
-        await loadDocuments(result.document_id);
+        if (Array.isArray(result.documents) && result.documents.length > 0) {
+            result.documents.forEach((d) => selectedDocumentIds.add(d.document_id));
+            localStorage.setItem("talktopdf-selected-docs", JSON.stringify([...selectedDocumentIds]));
+            const errCount = Array.isArray(result.errors) ? result.errors.length : 0;
+            const msg = errCount > 0
+                ? `Indexed ${result.documents.length} PDF(s) from ZIP (${errCount} skipped)`
+                : `Indexed ${result.documents.length} PDF(s) from ZIP`;
+            showToast(msg);
+            await loadDocuments(result.documents[0].document_id);
+        } else {
+            showToast("PDF indexed and selected");
+            await loadDocuments(result.document_id);
+        }
         if (chatHistory.length === 0) renderEmptyChat();
         questionInput.focus();
     };

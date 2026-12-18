@@ -1,8 +1,10 @@
 import json
 import logging
 import os
+import posixpath
 import time
 import uuid
+import zipfile
 
 from flask import Flask, Response, g, jsonify, render_template, request, stream_with_context
 
@@ -406,6 +408,115 @@ def get_document_quiz(document_id):
     return jsonify(quiz)
 
 
+MAX_ZIP_FILES = 25
+MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+
+
+def _handle_zip_upload(file):
+    """Extract and ingest valid PDFs from an uploaded .zip archive safely."""
+    zip_path = os.path.join(UPLOAD_FOLDER, f"{uuid.uuid4()}.zip")
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+    file.save(zip_path)
+
+    ingested = []
+    errors = []
+    total_uncompressed = 0
+
+    try:
+        if not zipfile.is_zipfile(zip_path):
+            return jsonify({"error": "Invalid ZIP archive."}), 400
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            pdf_members = [
+                info for info in zf.infolist()
+                if not info.is_dir()
+                and not info.filename.startswith("__MACOSX/")
+                and not os.path.basename(info.filename).startswith("._")
+                and info.filename.lower().endswith(".pdf")
+            ]
+
+            if not pdf_members:
+                return jsonify({"error": "No PDF files found inside ZIP archive."}), 400
+
+            if len(pdf_members) > MAX_ZIP_FILES:
+                return jsonify({
+                    "error": f"ZIP archive contains too many PDFs (max {MAX_ZIP_FILES})."
+                }), 400
+
+            for info in pdf_members:
+                normalized_name = info.filename.replace("\\", "/")
+                if normalized_name.startswith("__MACOSX/"):
+                    continue
+                safe_name = posixpath.basename(normalized_name) or "document.pdf"
+                if safe_name.startswith("._"):
+                    continue
+                if info.file_size > MAX_PDF_SIZE_BYTES:
+                    errors.append({"filename": safe_name, "error": "Exceeds 10 MB PDF size limit."})
+                    continue
+
+                if total_uncompressed + info.file_size > MAX_ZIP_UNCOMPRESSED_BYTES:
+                    errors.append({"filename": safe_name, "error": "ZIP uncompressed size exceeds 50 MB limit."})
+                    break
+
+                member_path = os.path.join(UPLOAD_FOLDER, f"{uuid.uuid4()}.pdf")
+                try:
+                    with zf.open(info, "r") as src:
+                        first_chunk = src.read(65536)
+                        if not first_chunk.startswith(b"%PDF-"):
+                            errors.append({"filename": safe_name, "error": "Invalid PDF file content."})
+                            continue
+
+                        bytes_written = len(first_chunk)
+                        if bytes_written > MAX_PDF_SIZE_BYTES:
+                            raise ValueError("Exceeds 10 MB PDF size limit.")
+                        if total_uncompressed + bytes_written > MAX_ZIP_UNCOMPRESSED_BYTES:
+                            raise ValueError("ZIP uncompressed size exceeds 50 MB limit.")
+
+                        with open(member_path, "wb") as dst:
+                            dst.write(first_chunk)
+                            while True:
+                                chunk = src.read(65536)
+                                if not chunk:
+                                    break
+                                bytes_written += len(chunk)
+                                if bytes_written > MAX_PDF_SIZE_BYTES:
+                                    raise ValueError("Exceeds 10 MB PDF size limit.")
+                                if total_uncompressed + bytes_written > MAX_ZIP_UNCOMPRESSED_BYTES:
+                                    raise ValueError("ZIP uncompressed size exceeds 50 MB limit.")
+                                dst.write(chunk)
+
+                    total_uncompressed += bytes_written
+                    doc_id = ingest_pdf(member_path, filename=safe_name)
+                    ingested.append({"document_id": doc_id, "filename": safe_name})
+                except ValueError as e:
+                    errors.append({"filename": safe_name, "error": str(e)})
+                except RuntimeError as e:
+                    errors.append({"filename": safe_name, "error": str(e)})
+                except Exception:
+                    logger.exception("Unexpected error ingesting %s from ZIP", safe_name)
+                    errors.append({"filename": safe_name, "error": "Failed to process PDF."})
+                finally:
+                    if os.path.exists(member_path):
+                        os.remove(member_path)
+    finally:
+        if os.path.exists(zip_path):
+            os.remove(zip_path)
+
+    if not ingested:
+        return jsonify({
+            "error": errors[0]["error"] if errors else "No valid PDFs could be processed from ZIP.",
+            "errors": errors,
+        }), 400
+
+    return jsonify({
+        "message": f"Ingested {len(ingested)} PDF(s) from ZIP archive",
+        "document_id": ingested[0]["document_id"],
+        "filename": ingested[0]["filename"],
+        "documents": ingested,
+        "errors": errors,
+    })
+
+
 @app.route("/upload", methods=["POST"])
 def upload_pdf():
     file = request.files.get("file")
@@ -416,7 +527,11 @@ def upload_pdf():
     if not file.filename:
         return jsonify({"error": "No file selected"}), 400
 
-    if not file.filename.lower().endswith(".pdf"):
+    lower_name = file.filename.lower()
+    if lower_name.endswith(".zip"):
+        return _handle_zip_upload(file)
+
+    if not lower_name.endswith(".pdf"):
         return jsonify({"error": "Only PDF files are allowed"}), 400
 
     if not is_valid_pdf_stream(file.stream):
