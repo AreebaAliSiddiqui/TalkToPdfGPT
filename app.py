@@ -972,17 +972,12 @@ def upload_pdf():
     file.save(file_path)
 
     try:
-        owner = _owner_kwargs()
-        if owner:
-            base_ingest = ingest_pdf
-
-            def _owned_ingest(path, filename=None, progress_callback=None):
-                return base_ingest(path, filename=filename, progress_callback=progress_callback, **owner)
-
-            target_ingest_fn = _owned_ingest
-        else:
-            target_ingest_fn = ingest_pdf
-        job_id = enqueue_ingest_job(file_path, filename=file.filename, ingest_fn=target_ingest_fn)
+        job_id = enqueue_ingest_job(
+            file_path,
+            filename=file.filename,
+            ingest_fn=ingest_pdf,
+            owner_id=current_owner_id(),
+        )
     except Exception:
         if os.path.exists(file_path):
             os.remove(file_path)
@@ -1008,7 +1003,7 @@ def upload_pdf():
 def get_ingest_job(job_id):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job_id):
         return jsonify({"error": "Job not found"}), 404
-    job = get_job_status(job_id)
+    job = get_job_status(job_id, **_owner_kwargs())
     if job is None:
         return jsonify({"error": "Job not found"}), 404
     return jsonify(job)
