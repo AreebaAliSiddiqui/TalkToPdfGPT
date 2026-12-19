@@ -3,6 +3,7 @@ import logging
 import re
 
 from config import GEMINI_GENERATION_MODEL, MAX_HISTORY_TURNS, get_gemini_client
+from generation.usage import record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +176,7 @@ def rewrite_query_with_history(query, history=None, target_language=None):
             model=GEMINI_GENERATION_MODEL,
             contents=prompt,
         )
+        record_usage("rewrite_query", getattr(response, "usage_metadata", None), GEMINI_GENERATION_MODEL)
         rewritten = (response.text or "").strip()
         return rewritten or query
     except Exception:
@@ -331,6 +333,7 @@ def generate_answer(
             "Please try again later."
         ) from e
 
+    record_usage("generate_answer", getattr(response, "usage_metadata", None), GEMINI_GENERATION_MODEL)
     return response.text or ""
 
 
@@ -360,10 +363,14 @@ def generate_answer_stream(
             model=GEMINI_GENERATION_MODEL,
             contents=prompt,
         )
+        usage_metadata = None
         for chunk in stream:
+            # The final chunk carries cumulative usage; keep the latest one seen.
+            usage_metadata = getattr(chunk, "usage_metadata", None) or usage_metadata
             text = getattr(chunk, "text", None)
             if text:
                 yield text
+        record_usage("generate_answer_stream", usage_metadata, GEMINI_GENERATION_MODEL)
     except Exception as e:
         logger.exception("Streaming answer generation failed")
         raise RuntimeError(
@@ -399,6 +406,7 @@ def generate_document_insights(chunks: list[dict]) -> dict:
             model=GEMINI_GENERATION_MODEL,
             contents=prompt,
         )
+        record_usage("document_insights", getattr(response, "usage_metadata", None), GEMINI_GENERATION_MODEL)
         data = _extract_json_object(response.text or "{}")
         return {
             "summary": list(data.get("summary") or [])[:5],
@@ -434,6 +442,7 @@ def generate_document_quiz(chunks: list[dict], num_questions: int = 4) -> dict:
             model=GEMINI_GENERATION_MODEL,
             contents=prompt,
         )
+        record_usage("document_quiz", getattr(response, "usage_metadata", None), GEMINI_GENERATION_MODEL)
         data = _extract_json_object(response.text or "{}")
         return {"questions": list(data.get("questions") or [])}
     except Exception as e:
