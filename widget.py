@@ -3,7 +3,7 @@
 import json
 import logging
 
-from flask import Blueprint, Response, jsonify, request, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
 
 from auth import current_owner_id, is_auth_enabled
 from db.database import (
@@ -16,11 +16,12 @@ from db.database import (
 )
 from generation.generator import compute_groundedness, generate_answer_stream
 from retrieval.retriever import retrieve
-from security import extract_bearer_token
+from security import SlidingWindowRateLimiter, extract_bearer_token
 
 logger = logging.getLogger(__name__)
 
 widget_bp = Blueprint("widget", __name__)
+widget_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
 
 _NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the provided documentation."
 
@@ -36,9 +37,14 @@ _WIDGET_JS = r"""(function () {
     return s[s.length - 1];
   })();
   var apiKey = (script && script.getAttribute("data-api-key")) || "";
-  var baseUrl = ((script && script.getAttribute("data-base-url")) || (script && script.src ? new URL(script.src).origin : "")).replace(/\/+$/, "");
+  var baseUrl = (script && script.getAttribute("data-base-url")) || "";
+  if (!baseUrl && script && script.src) {
+    try { baseUrl = new URL(script.src).origin; } catch (e) { baseUrl = ""; }
+  }
+  baseUrl = baseUrl.replace(/\/+$/, "");
   var title = (script && script.getAttribute("data-title")) || "Ask our Docs";
-  var accent = (script && script.getAttribute("data-accent")) || "#0B6B63";
+  var rawAccent = (script && script.getAttribute("data-accent")) || "#0B6B63";
+  var accent = /^#[0-9a-fA-F]{3,8}$/.test(rawAccent.trim()) ? rawAccent.trim() : "#0B6B63";
 
   if (!apiKey) {
     console.warn("[TalkToPdf Widget] Missing data-api-key attribute.");
@@ -188,10 +194,15 @@ def create_api_key_route():
     doc_ids = data.get("document_ids")
     if not isinstance(doc_ids, list) or not doc_ids:
         return jsonify({"error": "document_ids must be a non-empty list."}), 400
+    clean_req = [d.strip() for d in doc_ids if isinstance(d, str) and d.strip()]
+    if len(clean_req) != len(doc_ids):
+        return jsonify({"error": "document_ids must contain non-empty strings."}), 400
 
     owner_id = current_owner_id()
-    owned_docs = filter_owned_documents(doc_ids, owner_id if is_auth_enabled() else None)
-    if len(owned_docs) != len({str(d).strip() for d in doc_ids if isinstance(d, str) and d.strip()}) or not owned_docs:
+    if is_auth_enabled() and not owner_id:
+        return jsonify({"error": "Unauthorized"}), 401
+    owned_docs = filter_owned_documents(clean_req, owner_id if is_auth_enabled() else None)
+    if len(owned_docs) != len(set(clean_req)) or not owned_docs:
         return jsonify({"error": "One or more document_ids were not found."}), 404
 
     created = create_scoped_api_key(name=name, document_ids=owned_docs, owner_id=owner_id)
@@ -232,6 +243,10 @@ def widget_ask_stream():
     key_record = resolve_and_meter_api_key(raw_key)
     if not key_record:
         return jsonify({"error": "Invalid or revoked API key."}), 401, _CORS_HEADERS
+
+    enforce_rl = not current_app.config.get("TESTING") or current_app.config.get("ENABLE_RATE_LIMIT_IN_TESTS")
+    if enforce_rl and not widget_limiter.is_allowed(f"key:{key_record['id']}"):
+        return jsonify({"error": "Widget rate limit exceeded. Please try again later."}), 429, _CORS_HEADERS
 
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):

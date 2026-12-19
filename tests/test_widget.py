@@ -156,3 +156,29 @@ def test_widget_js_and_cors_preflight():
     assert pre.status_code == 204
     assert pre.headers["Access-Control-Allow-Origin"] == "*"
     assert "X-API-Key" in pre.headers["Access-Control-Allow-Headers"]
+
+
+def test_widget_edge_cases_non_string_docs_accent_sanitization_and_rate_limit(widget_env):
+    client = app.test_client()
+
+    # Non-string document_ids returns 400
+    assert client.post("/api-keys", json={"name": "Bad", "document_ids": [123]}).status_code == 400
+    assert client.post("/api-keys", json={"name": 123, "document_ids": ["doc-1"]}).status_code == 400
+
+    # Empty or non-string question returns 400
+    raw_key = client.post("/api-keys", json={"name": "Edge", "document_ids": ["doc-1"]}).get_json()["api_key"]["api_key"]
+    assert client.post("/api/widget/ask/stream", headers={"X-API-Key": raw_key}, json={"question": 99}).status_code == 400
+
+    # Accent sanitization regex is present in /widget.js
+    js_body = client.get("/widget.js").get_data(as_text=True)
+    assert "^#[0-9a-fA-F]{3,8}$" in js_body
+
+    # Rate limiter enforces 429 when enabled
+    widget_module.widget_limiter.reset()
+    app.config["ENABLE_RATE_LIMIT_IN_TESTS"] = True
+    try:
+        with patch.object(widget_module.widget_limiter, "is_allowed", return_value=False):
+            rl = client.post("/api/widget/ask/stream", headers={"X-API-Key": raw_key}, json={"question": "Hi?"})
+        assert rl.status_code == 429
+    finally:
+        app.config.pop("ENABLE_RATE_LIMIT_IN_TESTS", None)
