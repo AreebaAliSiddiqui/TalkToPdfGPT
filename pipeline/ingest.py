@@ -8,7 +8,7 @@ from db.database import db_document_exists, upsert_document
 from embeddings.embedder import embed_chunks
 from ingestion.chunker import chunk_text
 from ingestion.pdf_loader import extract_text_from_pdf
-from storage.pdf_store import save_pdf
+from storage.pdf_store import delete_pdf, save_pdf
 from vectorstore.chroma_store import add_chunks, find_document_by_hash
 
 
@@ -61,7 +61,12 @@ def ingest_pdf(file_path, filename=None):
         for chunk in chunks
     ]
 
-    add_chunks(chunks, vectors, metadata_list)
+    # Persist the PDF first so a storage failure never leaves vectors without a file.
     save_pdf(file_path, document_id)
+    try:
+        add_chunks(chunks, vectors, metadata_list)
+    except Exception:
+        delete_pdf(document_id)
+        raise
     upsert_document(document_id, display_name, document_hash, len(pages), len(chunks))
     return document_id

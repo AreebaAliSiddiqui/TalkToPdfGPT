@@ -299,6 +299,22 @@ TRUSTED_PROXY_COUNT=1                               # when behind a load balance
 - Every Gemini generation call logs its token usage (`gemini_usage operation=... prompt_tokens=... output_tokens=... total_tokens=...`), and non-streaming responses include an `X-Gemini-Tokens` header.
 - With `TOKEN_BUDGET_PER_DAY` set, `/ask`, `/ask/stream` and the insights/quiz endpoints return `429` (with `Retry-After`) once a client's tokens for the current UTC day are used up. Usage is charged after each call, so the last request of the day may run slightly over.
 
+### Persistent PDF storage (optional)
+
+Uploaded PDFs are kept in `PDF_STORAGE_DIR` (default `./data/pdfs`), which is lost when a stateless container restarts. To keep them, point the app at any S3-compatible bucket:
+
+```env
+STORAGE_BACKEND=s3                 # local (default) | s3
+S3_BUCKET=talktopdf
+S3_PREFIX=pdfs                     # optional key prefix (default "pdfs")
+S3_ENDPOINT_URL=https://<project-ref>.storage.supabase.co/storage/v1/s3   # omit for AWS S3
+S3_REGION=<region>
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+```
+
+Works with AWS S3, Supabase Storage, Cloudflare R2, Backblaze B2, MinIO, and Google Cloud Storage (via `https://storage.googleapis.com` with HMAC keys). With `s3` enabled, the local directory becomes a cache: PDFs are uploaded on ingest, re-downloaded on demand for page previews after a restart, and deleted from the bucket together with their vectors on `DELETE /documents/<id>`.
+
 ## Current Status
 
 ### Application Development
@@ -329,7 +345,6 @@ TRUSTED_PROXY_COUNT=1                               # when behind a load balance
 
 Potential improvements for future versions include:
 
-- Persistent cloud storage for uploaded documents
 - Managed vector database or durable vector-store persistence
 - User authentication
 - Multi-document management
