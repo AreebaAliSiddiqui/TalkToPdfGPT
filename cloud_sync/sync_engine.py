@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import logging
 import os
+import re
 import tempfile
 import time
 import uuid
@@ -21,8 +22,16 @@ from cloud_sync.store import get_sync_store, utcnow
 logger = logging.getLogger(__name__)
 
 
+_BEARER_TOKEN_RE = re.compile(r"(Bearer\s+)\S+", re.IGNORECASE)
+_NOTION_TOKEN_RE = re.compile(r"\b(?:ntn|secret)_[A-Za-z0-9_-]{8,}\b")
+_SIGNED_URL_RE = re.compile(r"(https?://[^\s?]+)\?[^\s\"'>]+", re.IGNORECASE)
+
+
 def _safe_error(message, fallback="Cloud sync failed."):
     text = " ".join(str(message or "").split())
+    text = _BEARER_TOKEN_RE.sub(r"\1[redacted]", text)
+    text = _NOTION_TOKEN_RE.sub("[redacted]", text)
+    text = _SIGNED_URL_RE.sub(r"\1?[redacted]", text)
     return text[:500] if text else fallback
 
 

@@ -746,3 +746,91 @@ def test_notion_sync_unchanged_skipped_edited_updated_missing_kept(notion_app_en
     assert len(files) == 1
     assert files[0]["document_id"] == "doc-2"
 
+
+def test_notion_sync_route_handles_provider_failure_without_500_or_secret_leak(notion_app_env, monkeypatch):
+    api = FakeNotionAPI()
+    monkeypatch.setattr(n.requests, "post", api.post)
+    client = _client()
+    store = get_sync_store()
+
+    _connect_notion(client, owner="user-a")
+    conn = store.get_connection_by_provider("user-a", "notion")
+    source = store.create_source("user-a", conn["connection_id"], "notion", "page-1", "Handbook")
+
+    secret_token = "ntn_super_secret_token_value"
+    signed_url = "https://prod-files-secure.s3.us-west-2.amazonaws.com/ws/doc.pdf?X-Amz-Signature=deadbeef&X-Amz-Credential=abc"
+
+    # Case 1: failure inside run_source_sync (list_pdf_files raises with token + signed URL)
+    def failing_list(self, access_token, page_id):
+        raise RuntimeError(f"boom with Bearer {secret_token} at {signed_url}")
+
+    monkeypatch.setattr(n.NotionProvider, "list_pdf_files", failing_list)
+    resp = client.post(
+        f"/sync/sources/{source['source_id']}/run",
+        headers={"X-Sync-Owner-Id": "user-a"},
+    )
+    assert resp.status_code != 500
+    body = resp.get_data(as_text=True)
+    assert secret_token not in body
+    assert "X-Amz-Signature" not in body
+    data = resp.get_json()
+    assert data is not None
+    updated_source = store.get_source(source["source_id"], "user-a")
+    assert updated_source["last_error"]
+    assert secret_token not in updated_source["last_error"]
+    assert "X-Amz-Signature" not in updated_source["last_error"]
+
+    # Case 2: failure escaping run_source_sync (e.g., before its try block) must NOT return raw 500
+    def exploding_run(source_id, owner_id=None, **kwargs):
+        raise RuntimeError(f"unexpected crash Bearer {secret_token} {signed_url}")
+
+    monkeypatch.setattr("cloud_sync.routes.run_source_sync", exploding_run)
+    resp2 = client.post(
+        f"/sync/sources/{source['source_id']}/run",
+        headers={"X-Sync-Owner-Id": "user-a"},
+    )
+    assert resp2.is_json
+    assert resp2.status_code == 502
+    data2 = resp2.get_json()
+    assert "error" in data2
+    body2 = resp2.get_data(as_text=True)
+    assert secret_token not in body2
+    assert "X-Amz-Signature" not in body2
+    updated_source2 = store.get_source(source["source_id"], "user-a")
+    assert updated_source2["last_error"]
+    assert secret_token not in updated_source2["last_error"]
+    assert "X-Amz-Signature" not in updated_source2["last_error"]
+
+
+def test_notion_sync_route_redacts_secrets_in_provider_error_message(notion_app_env, monkeypatch):
+    api = FakeNotionAPI()
+    monkeypatch.setattr(n.requests, "post", api.post)
+    client = _client()
+    store = get_sync_store()
+
+    _connect_notion(client, owner="user-a")
+    conn = store.get_connection_by_provider("user-a", "notion")
+    source = store.create_source("user-a", conn["connection_id"], "notion", "page-1", "Handbook")
+
+    secret_token = "ntn_secret_123456"
+    signed_url = "https://files.notion.example/doc.pdf?X-Amz-Signature=secret999"
+
+    def failing_provider_error(self, access_token, page_id):
+        raise ProviderError(f"Failed calling {signed_url} with token {secret_token}")
+
+    monkeypatch.setattr(n.NotionProvider, "list_pdf_files", failing_provider_error)
+    resp = client.post(
+        f"/sync/sources/{source['source_id']}/run",
+        headers={"X-Sync-Owner-Id": "user-a"},
+    )
+    assert resp.status_code == 200
+    body = resp.get_data(as_text=True)
+    assert secret_token not in body
+    assert "X-Amz-Signature" not in body
+    assert "secret999" not in body
+    updated_source = store.get_source(source["source_id"], "user-a")
+    assert updated_source["last_error"]
+    assert secret_token not in updated_source["last_error"]
+    assert "X-Amz-Signature" not in updated_source["last_error"]
+
+

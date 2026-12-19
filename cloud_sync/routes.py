@@ -277,6 +277,16 @@ def run_source_now(source_id):
         return _error_response(exc)
     except ProviderError as exc:
         return _error_response(exc)
+    except Exception:
+        logger.exception("Unexpected error syncing cloud source %s", source_id)
+        message = "Unexpected error while syncing cloud source."
+        try:
+            store = get_sync_store()
+            if store.get_source(source_id, owner):
+                store.update_source(source_id, status="error", last_error=message)
+        except Exception:
+            logger.warning("Could not record sync error on source %s", source_id, exc_info=True)
+        return jsonify({"error": message, "code": "sync_error"}), 502
     if result is None:
         return jsonify({"error": "Sync source not found."}), 404
     return jsonify({"run": result})
