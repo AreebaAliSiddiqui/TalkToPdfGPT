@@ -3272,12 +3272,12 @@ async function loadWorkspaceDetail(wsId) {
         docs.forEach((d) => {
             const row = document.createElement("div");
             row.className = "ws-row";
-            const link = document.createElement("a");
-            link.href = `/workspaces/${encodeURIComponent(wsId)}/documents/${encodeURIComponent(d.document_id)}/page/1`;
-            link.target = "_blank";
-            link.rel = "noopener";
-            link.textContent = d.filename || d.document_id;
-            row.appendChild(link);
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "text-link-btn";
+            openBtn.textContent = `${d.filename || d.document_id}${d.page_count ? ` (${d.page_count}p)` : ""}`;
+            openBtn.addEventListener("click", () => openWorkspaceDocPreview(wsId, d, openBtn));
+            row.appendChild(openBtn);
             if (canEdit) {
                 const rm = document.createElement("button");
                 rm.type = "button";
@@ -3451,6 +3451,72 @@ if (shareRevokeBtn) {
             showToast("Could not revoke links.", { type: "error" });
         }
     });
+}
+
+const wsPreviewModal = $("ws-preview-modal");
+const wsPreviewTitle = $("ws-preview-title");
+const wsPreviewPrev = $("ws-preview-prev");
+const wsPreviewNext = $("ws-preview-next");
+const wsPreviewPageLabel = $("ws-preview-page-label");
+const wsPreviewStatus = $("ws-preview-status");
+const wsPreviewImg = $("ws-preview-img");
+const closeWsPreviewModalBtn = $("close-ws-preview-modal");
+
+let wsPreviewState = { wsId: null, docId: null, page: 1, totalPages: 1 };
+
+function renderWorkspacePreviewPage() {
+    if (!wsPreviewModal || !wsPreviewState.wsId || !wsPreviewState.docId) return;
+    const { wsId, docId, page, totalPages } = wsPreviewState;
+    wsPreviewPageLabel.textContent = `Page ${page} of ${totalPages}`;
+    wsPreviewPrev.disabled = page <= 1;
+    wsPreviewNext.disabled = page >= totalPages;
+    wsPreviewStatus.textContent = "Loading page...";
+    wsPreviewStatus.hidden = false;
+    wsPreviewImg.hidden = true;
+    wsPreviewImg.onload = () => {
+        wsPreviewStatus.hidden = true;
+        wsPreviewImg.hidden = false;
+    };
+    wsPreviewImg.onerror = () => {
+        wsPreviewStatus.textContent = "Could not load this page preview.";
+        wsPreviewStatus.hidden = false;
+        wsPreviewImg.hidden = true;
+    };
+    wsPreviewImg.src = `/workspaces/${encodeURIComponent(wsId)}/documents/${encodeURIComponent(docId)}/page/${page}`;
+}
+
+function openWorkspaceDocPreview(wsId, doc, triggerEl = null) {
+    if (!wsPreviewModal) return;
+    wsPreviewState = {
+        wsId,
+        docId: doc.document_id,
+        page: 1,
+        totalPages: Math.max(1, Number(doc.page_count || 1)),
+    };
+    wsPreviewTitle.textContent = doc.filename || "Document Preview";
+    wsPreviewModal.hidden = false;
+    openLayer(wsPreviewModal, { trigger: triggerEl, isModal: true, onClose: () => { wsPreviewModal.hidden = true; } });
+    renderWorkspacePreviewPage();
+}
+
+if (wsPreviewPrev) {
+    wsPreviewPrev.addEventListener("click", () => {
+        if (wsPreviewState.page > 1) {
+            wsPreviewState.page -= 1;
+            renderWorkspacePreviewPage();
+        }
+    });
+}
+if (wsPreviewNext) {
+    wsPreviewNext.addEventListener("click", () => {
+        if (wsPreviewState.page < wsPreviewState.totalPages) {
+            wsPreviewState.page += 1;
+            renderWorkspacePreviewPage();
+        }
+    });
+}
+if (closeWsPreviewModalBtn && wsPreviewModal) {
+    closeWsPreviewModalBtn.addEventListener("click", () => closeLayer(wsPreviewModal));
 }
 
 // ============================================================================

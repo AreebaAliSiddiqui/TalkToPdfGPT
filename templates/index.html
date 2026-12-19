@@ -15,7 +15,7 @@
             document.documentElement.setAttribute("data-theme-pref", pref);
         })();
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='21') }}">
 </head>
 <body>
 <a class="skip-link" href="#question">Skip to chat</a>
@@ -664,9 +664,28 @@
     </div>
 </div>
 
+<!-- Workspace Multi-Page PDF Preview Modal -->
+<div id="ws-preview-modal" class="modal-backdrop" hidden>
+    <div class="modal-card ws-preview-modal-card" role="dialog" aria-modal="true" aria-labelledby="ws-preview-title">
+        <div class="modal-header">
+            <h3 id="ws-preview-title">Document Preview</h3>
+            <div class="ws-preview-nav">
+                <button type="button" id="ws-preview-prev" class="secondary-button" aria-label="Previous page">← Prev</button>
+                <span id="ws-preview-page-label" class="ws-muted">Page 1 of 1</span>
+                <button type="button" id="ws-preview-next" class="secondary-button" aria-label="Next page">Next →</button>
+                <button type="button" id="close-ws-preview-modal" class="icon-close-btn" aria-label="Close preview">×</button>
+            </div>
+        </div>
+        <div class="modal-body ws-preview-body">
+            <p id="ws-preview-status" class="ws-muted" hidden>Loading page...</p>
+            <img id="ws-preview-img" alt="Workspace PDF page preview">
+        </div>
+    </div>
+</div>
+
 <!-- Toast Region -->
 <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-<script src="{{ url_for('static', filename='script.js', v='20') }}"></script>
+<script src="{{ url_for('static', filename='script.js', v='21') }}"></script>
 </body>
 </html>

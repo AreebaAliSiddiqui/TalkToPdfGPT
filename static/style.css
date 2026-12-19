@@ -3008,3 +3008,24 @@ button:active:not(:disabled) {
         padding-bottom: 14px;
     }
 }
+
+.ws-preview-modal-card {
+    max-width: 860px;
+    width: 94vw;
+}
+.ws-preview-nav {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.ws-preview-body {
+    overflow: auto;
+    max-height: 75dvh;
+    text-align: center;
+}
+.ws-preview-body img {
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+}
