@@ -1,7 +1,20 @@
 import io
-import os 
+import os
+import time
 from unittest.mock import patch
 from app import app
+
+
+def _wait_for_job(client, job_id, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        response = client.get(f"/jobs/{job_id}")
+        assert response.status_code == 200
+        job = response.get_json()
+        if job["status"] in ("completed", "failed"):
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"Ingestion job {job_id} did not finish in time")
 
 
 def test_upload_rejects_non_pdf():
@@ -75,15 +88,23 @@ def test_upload_success():
             content_type="multipart/form-data"
         )
 
-    assert response.status_code == 200
+    assert response.status_code == 202
 
     data = response.get_json()
 
-    assert data["message"] == (
-        "PDF uploaded and ingested successfully"
-    )
+    assert data["job_id"]
+    assert data["status"] == "queued"
+    assert data["status_url"] == f"/jobs/{data['job_id']}"
+    assert data["filename"] == "test.pdf"
 
-    assert data["document_id"] == "test-document-id"
+    job = _wait_for_job(client, data["job_id"])
+    assert job["status"] == "completed"
+    assert job["progress"] == 100
+    assert job["document_id"] == "test-document-id"
+    assert job["result"] == {
+        "document_id": "test-document-id",
+        "filename": "test.pdf",
+    }
 
 def test_upload_ingestion_failure_deletes_file():
     client = app.test_client()
@@ -110,14 +131,23 @@ def test_upload_ingestion_failure_deletes_file():
             content_type="multipart/form-data"
         )
 
-    assert response.status_code == 503
+    assert response.status_code == 202
 
     data = response.get_json()
+    job = _wait_for_job(client, data["job_id"])
 
-    assert data["error"] == (
+    assert job["status"] == "failed"
+    assert job["error"] == (
         "The AI embedding service is currently unavailable."
     )
 
     files_after = set(os.listdir(upload_folder))
 
     assert files_after == files_before
+
+
+def test_get_unknown_job_returns_404():
+    client = app.test_client()
+    response = client.get("/jobs/does-not-exist")
+    assert response.status_code == 404
+    assert response.get_json()["error"] == "Job not found"

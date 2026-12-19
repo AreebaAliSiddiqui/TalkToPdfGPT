@@ -318,12 +318,55 @@ EMAIL_VERIFICATION_MAX_ATTEMPTS=5                # optional, wrong guesses allow
 EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS=60    # optional, minimum gap between codes per account
 ```
 
-- Sign-up (`POST /auth/register` with `username`, `email`, `password`) returns `202` and emails a 6-digit code. **No account is created yet**: the details wait in `pending_signups`, so an unverified sign-up never reserves a username or email, and signing up again with the same email simply replaces it.
+- Sign-up (`POST /auth/register` with `username`, `email`, `password`) returns `202` and emails a 6-digit code. **No account is created yet**: the details wait in `pending_signups`, so an unverified sign-up never reserves a username or email.
 - In the browser, sign-up then moves to a separate **Verify your email** screen (`/verify`) where the code is entered, with "Resend code" and "Change details" (back to the pre-filled sign-up form). The browser's session remembers the pending email, so the page never shows the full address.
 - `POST /auth/verify-code` with `{"email": "...", "code": "123456"}` (`email` optional from the browser) creates the account (already verified), signs the user in and returns `201`. Codes are stored only as keyed hashes, expire after 15 minutes and allow 5 attempts.
 - `POST /auth/resend-verification` with `{"email": "..."}` emails a new code and voids the old one (60 s cooldown per email; sign-ups and resends share a limit of 5 emails per 10 minutes per IP; same response whether or not a sign-up is pending).
 - Users can sign in with their username or email.
 - Without `SMTP_HOST`/`MAIL_FROM`, verification is off and sign-up works as before.
+
+### Rate limiting and token budgets
+
+`/upload`, `/ask` and `/ask/stream` are rate limited per client IP (`RATE_LIMIT_REQUESTS` per `RATE_LIMIT_WINDOW_SECONDS`). By default limits live in process memory, so each Gunicorn worker or replica counts separately. Point the app at Redis to share them:
+
+```env
+REDIS_URL=rediss://default:<password>@<host>:6379   # e.g. a free Upstash database
+REDIS_KEY_PREFIX=talktopdf                          # optional
+TOKEN_BUDGET_PER_DAY=200000                         # optional per-client daily Gemini token cap (0 = off)
+TRUSTED_PROXY_COUNT=1                               # when behind a load balancer / reverse proxy
+```
+
+- If Redis becomes unreachable, limits fall back to per-process memory instead of failing requests; `/ready` reports `"redis": "connected" | "unreachable"`.
+- Every Gemini generation call logs its token usage (`gemini_usage operation=... prompt_tokens=... output_tokens=... total_tokens=...`), and non-streaming responses include an `X-Gemini-Tokens` header.
+- With `TOKEN_BUDGET_PER_DAY` set, `/ask`, `/ask/stream` and the insights/quiz endpoints return `429` (with `Retry-After`) once a client's tokens for the current UTC day are used up. Usage is charged after each call, so the last request of the day may run slightly over.
+
+### Background PDF ingestion
+
+`POST /upload` queues PDF ingestion and returns `202 Accepted` with a `job_id` and `status_url`, so large or OCR-heavy PDFs no longer block the HTTP request. Poll `GET /jobs/<job_id>` for `status` (`queued`, `processing`, `completed`, or `failed`), `stage`, `progress`, and the resulting `document_id`. The web UI polls automatically, displays live progress, and selects the document when ready.
+
+Without `REDIS_URL`, ingestion runs in an in-process background worker (suitable for a single process). For multi-worker or multi-replica deployments, set `REDIS_URL` and run a dedicated worker alongside the web process:
+
+```bash
+python jobs.py
+```
+
+The worker consumes queued jobs from Redis; job status is stored in Redis for 7 days (`INGEST_JOB_TTL_SECONDS`). If Redis is unavailable, the app falls back to the in-process worker.
+
+### Persistent PDF storage (optional)
+
+Uploaded PDFs are kept in `PDF_STORAGE_DIR` (default `./data/pdfs`), which is lost when a stateless container restarts. To keep them, point the app at any S3-compatible bucket:
+
+```env
+STORAGE_BACKEND=s3                 # local (default) | s3
+S3_BUCKET=talktopdf
+S3_PREFIX=pdfs                     # optional key prefix (default "pdfs")
+S3_ENDPOINT_URL=https://<project-ref>.storage.supabase.co/storage/v1/s3   # omit for AWS S3
+S3_REGION=<region>
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+```
+
+Works with AWS S3, Supabase Storage, Cloudflare R2, Backblaze B2, MinIO, and Google Cloud Storage (via `https://storage.googleapis.com` with HMAC keys). With `s3` enabled, the local directory becomes a cache: PDFs are uploaded on ingest, re-downloaded on demand for page previews after a restart, and deleted from the bucket together with their vectors on `DELETE /documents/<id>`.
 
 ## Current Status
 
@@ -355,14 +398,12 @@ EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS=60    # optional, minimum gap between
 
 Potential improvements for future versions include:
 
-- Persistent cloud storage for uploaded documents
 - Managed vector database or durable vector-store persistence
 - Multi-document management
 - Conversation history
 - Streaming model responses
 - Improved source citation interface
 - PDF page previews
-- Rate limiting and usage controls
 - Production monitoring and logging
 - Continuous integration and deployment
 

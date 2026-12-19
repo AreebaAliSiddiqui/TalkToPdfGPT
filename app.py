@@ -1,12 +1,15 @@
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
 import posixpath
+import re
 import time
 import uuid
 import zipfile
 
-from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, stream_with_context, url_for
+from flask import Flask, Response, g, has_request_context, jsonify, redirect, render_template, request, session, stream_with_context, url_for
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from auth import (
     AuthError,
@@ -35,6 +38,10 @@ from config import (
     MAX_PDF_SIZE_BYTES,
     RATE_LIMIT_REQUESTS,
     RATE_LIMIT_WINDOW_SECONDS,
+    REDIS_KEY_PREFIX,
+    REDIS_URL,
+    TOKEN_BUDGET_PER_DAY,
+    TRUSTED_PROXY_COUNT,
 )
 from db.database import (
     build_qa_cache_key,
@@ -65,10 +72,19 @@ from generation.generator import (
     is_cross_lingual_query,
     rewrite_query_with_history,
 )
+from generation.usage import add_usage_listener
+from jobs import enqueue_ingest_job, get_job_status
 from pipeline.ingest import ingest_pdf
 from retrieval.retriever import retrieve, retrieve_per_document
 from mailer import MailError, send_verification_code_email
-from security import SlidingWindowRateLimiter, is_valid_pdf_stream, verify_bearer_token
+from security import (
+    SlidingWindowRateLimiter,
+    TokenBudget,
+    create_rate_limiter,
+    create_redis_client,
+    is_valid_pdf_stream,
+    verify_bearer_token,
+)
 from storage.pdf_store import render_pdf_page_png
 from vectorstore.chroma_store import (
     delete_document,
@@ -111,10 +127,22 @@ def validate_auth_secret_key(flask_app=app) -> None:
 
 
 validate_auth_secret_key(app)
+if TRUSTED_PROXY_COUNT > 0:
+    # Use the real client IP from X-Forwarded-For when behind a load balancer.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXY_COUNT, x_proto=TRUSTED_PROXY_COUNT)
 
-rate_limiter = SlidingWindowRateLimiter(
+redis_client = create_redis_client(REDIS_URL)
+rate_limiter = create_rate_limiter(
+    redis_client,
     max_requests=RATE_LIMIT_REQUESTS,
     window_seconds=RATE_LIMIT_WINDOW_SECONDS,
+    prefix=REDIS_KEY_PREFIX,
+)
+token_budget = TokenBudget(TOKEN_BUDGET_PER_DAY, redis_client=redis_client, prefix=REDIS_KEY_PREFIX)
+logger.info(
+    "Rate limiting backend: %s; token budget: %s",
+    "redis" if redis_client is not None else "memory",
+    f"{TOKEN_BUDGET_PER_DAY}/day" if TOKEN_BUDGET_PER_DAY > 0 else "disabled",
 )
 
 UPLOAD_FOLDER = os.path.join(app.root_path, "data", "uploads")
@@ -122,8 +150,9 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF."
 
-_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations")
+_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations", "/jobs")
 _RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream", "/auth/login", "/auth/register")
+_GENERATION_PATH_RE = re.compile(r"^/(ask|ask/stream|documents/[^/]+/(insights|quiz))$")
 # Verification emails are a spam vector, so sign-ups and resends that send email
 # share a much tighter per-IP limit.
 resend_limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=600)
@@ -134,9 +163,31 @@ if AUTH_ENABLED and not is_db_configured():
     logger.error("AUTH_ENABLED=true but DATABASE_URL is not set; protected routes will return 503.")
 
 
+def _client_key() -> str:
+    """Identity used for rate limits and token budgets (client IP)."""
+    return f"ip:{request.remote_addr or 'unknown'}"
+
+
+def _seconds_until_utc_midnight() -> int:
+    now = datetime.now(timezone.utc)
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, int((midnight - now).total_seconds()))
+
+
+def _charge_token_budget(usage: dict) -> None:
+    if token_budget.enabled and has_request_context():
+        key = getattr(g, "client_key", None)
+        if key:
+            token_budget.consume(key, usage.get("total_tokens", 0))
+
+
+add_usage_listener(_charge_token_budget)
+
+
 @app.before_request
 def _before_request():
     g.request_start = time.monotonic()
+    g.client_key = _client_key()
 
     if request.path.startswith(_PROTECTED_PREFIXES):
         if is_auth_enabled():
@@ -152,9 +203,16 @@ def _before_request():
     if request.path in _RATE_LIMITED_PATHS:
         enforce = not app.config.get("TESTING") or app.config.get("ENABLE_RATE_LIMIT_IN_TESTS")
         if enforce:
-            client_ip = request.remote_addr or "unknown"
-            if not rate_limiter.is_allowed(client_ip):
-                return jsonify({"error": "Rate limit exceeded. Please try again later."}), 429
+            if not rate_limiter.is_allowed(g.client_key):
+                resp = jsonify({"error": "Rate limit exceeded. Please try again later."})
+                resp.headers["Retry-After"] = str(rate_limiter.window_seconds)
+                return resp, 429
+
+    if request.method == "POST" and token_budget.enabled and _GENERATION_PATH_RE.match(request.path):
+        if token_budget.is_exhausted(g.client_key):
+            resp = jsonify({"error": "Daily AI token budget exhausted. Please try again tomorrow."})
+            resp.headers["Retry-After"] = str(_seconds_until_utc_midnight())
+            return resp, 429
 
 
 @app.after_request
@@ -165,10 +223,23 @@ def _after_request(response):
     if request.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
 
+    tokens = getattr(g, "gemini_tokens", 0)
+    if tokens:
+        response.headers["X-Gemini-Tokens"] = str(tokens)
+    if token_budget.enabled and _GENERATION_PATH_RE.match(request.path):
+        response.headers["X-Token-Budget-Remaining"] = str(token_budget.remaining(g.client_key))
+
     start = getattr(g, "request_start", None)
     if start is not None:
         duration_ms = (time.monotonic() - start) * 1000
-        logger.info("%s %s -> %s (%.1fms)", request.method, request.path, response.status_code, duration_ms)
+        logger.info(
+            "%s %s -> %s (%.1fms)%s",
+            request.method,
+            request.path,
+            response.status_code,
+            duration_ms,
+            f" tokens={tokens}" if tokens else "",
+        )
     return response
 
 
@@ -546,12 +617,22 @@ def ready():
             "vector_store": vector_backend,
         }), 503
 
-    return jsonify({
+    payload = {
         "status": "ready",
         "indexed_chunks": chunk_count,
         "database": db_status,
         "vector_store": vector_backend,
-    }), 200
+    }
+    if redis_client is not None:
+        # Redis is optional: when unreachable, limits degrade to per-process memory
+        # rather than failing readiness.
+        try:
+            redis_client.ping()
+            payload["redis"] = "connected"
+        except Exception:
+            logger.warning("Redis unreachable; rate limits fall back to per-process memory", exc_info=True)
+            payload["redis"] = "unreachable"
+    return jsonify(payload), 200
 
 
 @app.route("/documents", methods=["GET"])
@@ -881,25 +962,46 @@ def upload_pdf():
     file.save(file_path)
 
     try:
-        document_id = ingest_pdf(file_path, filename=file.filename, **_owner_kwargs())
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except RuntimeError as e:
-        return jsonify({"error": str(e)}), 503
+        owner = _owner_kwargs()
+        if owner:
+            base_ingest = ingest_pdf
+
+            def _owned_ingest(path, filename=None, progress_callback=None):
+                return base_ingest(path, filename=filename, progress_callback=progress_callback, **owner)
+
+            target_ingest_fn = _owned_ingest
+        else:
+            target_ingest_fn = ingest_pdf
+        job_id = enqueue_ingest_job(file_path, filename=file.filename, ingest_fn=target_ingest_fn)
     except Exception:
-        logger.exception("Unexpected error during PDF ingestion")
-        return jsonify({
-            "error": "Something went wrong while processing the PDF."
-        }), 500
-    finally:
         if os.path.exists(file_path):
             os.remove(file_path)
+        logger.exception("Unexpected error while queuing PDF ingestion")
+        return jsonify({
+            "error": "Something went wrong while queuing the PDF."
+        }), 500
 
-    return jsonify({
-        "message": "PDF uploaded and ingested successfully",
-        "document_id": document_id,
+    status_url = f"/jobs/{job_id}"
+    response = jsonify({
+        "message": "PDF upload accepted for background processing",
+        "job_id": job_id,
+        "status": "queued",
+        "status_url": status_url,
         "filename": file.filename,
     })
+    response.status_code = 202
+    response.headers["Location"] = status_url
+    return response
+
+
+@app.route("/jobs/<job_id>", methods=["GET"])
+def get_ingest_job(job_id):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job_id):
+        return jsonify({"error": "Job not found"}), 404
+    job = get_job_status(job_id)
+    if job is None:
+        return jsonify({"error": "Job not found"}), 404
+    return jsonify(job)
 
 
 def _persist_turn(data, question, answer, sources=None, groundedness=None):

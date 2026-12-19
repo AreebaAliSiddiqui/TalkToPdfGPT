@@ -1,6 +1,6 @@
-
 from datetime import datetime, timezone
 import hashlib
+import logging
 import os
 import uuid
 
@@ -8,8 +8,10 @@ from db.database import db_document_exists, upsert_document
 from embeddings.embedder import embed_chunks
 from ingestion.chunker import chunk_text
 from ingestion.pdf_loader import extract_text_from_pdf
-from storage.pdf_store import save_pdf
+from storage.pdf_store import delete_pdf, save_pdf
 from vectorstore.chroma_store import add_chunks, find_document_by_hash
+
+logger = logging.getLogger(__name__)
 
 
 def calculate_file_hash(file_path):
@@ -22,35 +24,51 @@ def calculate_file_hash(file_path):
     return sha256.hexdigest()
 
 
-def ingest_pdf(file_path, filename=None, owner_id=None):
+def _report_progress(progress_callback, stage, progress, message=None):
+    if progress_callback is None:
+        return
+    try:
+        progress_callback(stage, progress, message)
+    except Exception:
+        logger.warning("Ingestion progress callback failed", exc_info=True)
+
+
+def ingest_pdf(file_path, filename=None, owner_id=None, progress_callback=None):
     """Ingest a PDF and return its document_id.
 
     Deduplication is per owner: the same file uploaded by two users produces two
     independent documents, so neither can see or delete the other's copy.
     """
+    _report_progress(progress_callback, "extracting", 5)
     document_hash = calculate_file_hash(file_path)
     owner_kwargs = {"owner_id": owner_id} if owner_id is not None else {}
 
     existing_document_id = find_document_by_hash(document_hash, **owner_kwargs)
 
     if existing_document_id:
+        _report_progress(progress_callback, "saving", 55)
         save_pdf(file_path, existing_document_id)
         if not db_document_exists(existing_document_id):
+            _report_progress(progress_callback, "extracting", 65)
             pages = extract_text_from_pdf(file_path)
+            _report_progress(progress_callback, "chunking", 80)
             chunks = chunk_text(pages)
             display_name = filename or os.path.basename(file_path)
             upsert_document(
                 existing_document_id, display_name, document_hash, len(pages), len(chunks), **owner_kwargs
             )
+        _report_progress(progress_callback, "ready", 100)
         return existing_document_id
 
     pages = extract_text_from_pdf(file_path)
 
+    _report_progress(progress_callback, "chunking", 35)
     chunks = chunk_text(pages)
 
     if not chunks:
         raise ValueError("This PDF contains no extractable text.")
 
+    _report_progress(progress_callback, "embedding", 45)
     vectors = embed_chunks(chunks)
 
     document_id = str(uuid.uuid4())
@@ -72,7 +90,15 @@ def ingest_pdf(file_path, filename=None, owner_id=None):
         for meta in metadata_list:
             meta["owner_id"] = owner_id
 
-    add_chunks(chunks, vectors, metadata_list)
+    # Persist the PDF first so a storage failure never leaves vectors without a file.
+    _report_progress(progress_callback, "saving", 75)
     save_pdf(file_path, document_id)
+    _report_progress(progress_callback, "indexing", 85)
+    try:
+        add_chunks(chunks, vectors, metadata_list)
+    except Exception:
+        delete_pdf(document_id)
+        raise
     upsert_document(document_id, display_name, document_hash, len(pages), len(chunks), **owner_kwargs)
+    _report_progress(progress_callback, "ready", 100)
     return document_id

@@ -266,6 +266,8 @@ def test_cannot_read_another_users_conversation(auth_app):
 
 
 def test_upload_tags_document_with_owner(auth_app):
+    import time
+
     client = app.test_client()
     user_id = _register(client).get_json()["user"]["id"]
     with patch("app.ingest_pdf", return_value="doc-1") as mock_ingest:
@@ -274,7 +276,14 @@ def test_upload_tags_document_with_owner(auth_app):
             data={"file": (io.BytesIO(b"%PDF-1.4 test"), "mine.pdf")},
             content_type="multipart/form-data",
         )
-    assert resp.status_code == 200
+        assert resp.status_code == 202
+        job_id = resp.get_json()["job_id"]
+        for _ in range(50):
+            job = client.get(f"/jobs/{job_id}").get_json()
+            if job["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.02)
+    assert job["status"] == "completed"
     assert mock_ingest.call_args.kwargs["owner_id"] == user_id
 
 
