@@ -73,6 +73,7 @@ def _callback_uri(provider_name):
     redirect_uris = {
         "google_drive": config.google_redirect_uri,
         "dropbox": config.dropbox_redirect_uri,
+        "notion": config.notion_redirect_uri,
     }
     getter = redirect_uris.get(provider_name)
     configured = getter() if getter else ""
@@ -276,6 +277,16 @@ def run_source_now(source_id):
         return _error_response(exc)
     except ProviderError as exc:
         return _error_response(exc)
+    except Exception:
+        logger.exception("Unexpected error syncing cloud source %s", source_id)
+        message = "Unexpected error while syncing cloud source."
+        try:
+            store = get_sync_store()
+            if store.get_source(source_id, owner):
+                store.update_source(source_id, status="error", last_error=message)
+        except Exception:
+            logger.warning("Could not record sync error on source %s", source_id, exc_info=True)
+        return jsonify({"error": message, "code": "sync_error"}), 502
     if result is None:
         return jsonify({"error": "Sync source not found."}), 404
     return jsonify({"run": result})

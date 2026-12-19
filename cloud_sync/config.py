@@ -42,6 +42,18 @@ def dropbox_redirect_uri():
     return _env_value("DROPBOX_REDIRECT_URI", "DROPBOX_OAUTH_REDIRECT_URI")
 
 
+def notion_client_id():
+    return os.getenv("NOTION_CLIENT_ID", "").strip()
+
+
+def notion_client_secret():
+    return os.getenv("NOTION_CLIENT_SECRET", "").strip()
+
+
+def notion_redirect_uri():
+    return os.getenv("NOTION_REDIRECT_URI", "").strip()
+
+
 def token_encryption_key():
     return os.getenv("SYNC_TOKEN_ENCRYPTION_KEY", "").strip()
 
