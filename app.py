@@ -38,10 +38,17 @@ from config import (
     FLASK_SECRET_KEY,
     LOG_LEVEL,
     MAX_PDF_SIZE_BYTES,
+    METRICS_AUTH_TOKEN,
+    METRICS_ENABLED,
+    OTEL_EXPORTER_OTLP_ENDPOINT,
+    OTEL_SERVICE_NAME,
     RATE_LIMIT_REQUESTS,
     RATE_LIMIT_WINDOW_SECONDS,
     REDIS_KEY_PREFIX,
     REDIS_URL,
+    SENTRY_DSN,
+    SENTRY_ENVIRONMENT,
+    SENTRY_TRACES_SAMPLE_RATE,
     TOKEN_BUDGET_PER_DAY,
     TRUSTED_PROXY_COUNT,
 )
@@ -76,6 +83,7 @@ from generation.generator import (
 )
 from generation.usage import add_usage_listener
 from jobs import enqueue_ingest_job, get_job_status
+from observability import MetricsRegistry, init_otel, init_sentry
 from pipeline.ingest import ingest_pdf
 from retrieval.retriever import retrieve, retrieve_per_document
 from mailer import MailError, send_verification_code_email
@@ -128,6 +136,13 @@ def validate_auth_secret_key(flask_app=app) -> None:
             "AUTH_ENABLED=true requires a strong non-default FLASK_SECRET_KEY."
         )
 
+
+app.config["METRICS_ENABLED"] = METRICS_ENABLED
+app.config["METRICS_AUTH_TOKEN"] = METRICS_AUTH_TOKEN
+metrics = MetricsRegistry()
+add_usage_listener(metrics.record_gemini_tokens)
+init_sentry(SENTRY_DSN, environment=SENTRY_ENVIRONMENT, traces_sample_rate=SENTRY_TRACES_SAMPLE_RATE)
+init_otel(app, endpoint=OTEL_EXPORTER_OTLP_ENDPOINT, service_name=OTEL_SERVICE_NAME)
 
 validate_auth_secret_key(app)
 if TRUSTED_PROXY_COUNT > 0:
@@ -236,7 +251,11 @@ def _after_request(response):
 
     start = getattr(g, "request_start", None)
     if start is not None:
-        duration_ms = (time.monotonic() - start) * 1000
+        duration_seconds = time.monotonic() - start
+        duration_ms = duration_seconds * 1000
+        if request.path != "/metrics":
+            route_label = request.url_rule.rule if request.url_rule is not None else "unmatched"
+            metrics.record_request(request.method, route_label, response.status_code, duration_seconds)
         logger.info(
             "%s %s -> %s (%.1fms)%s",
             request.method,
@@ -585,6 +604,20 @@ def auth_me():
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok"}), 200
+
+
+@app.route("/metrics", methods=["GET"])
+def prometheus_metrics():
+    if not app.config.get("METRICS_ENABLED", METRICS_ENABLED):
+        return jsonify({"error": "Metrics are disabled."}), 404
+    expected = app.config.get("METRICS_AUTH_TOKEN", METRICS_AUTH_TOKEN)
+    if expected and not verify_bearer_token(request.headers.get("Authorization"), expected):
+        return jsonify({"error": "Unauthorized"}), 401
+    return Response(
+        metrics.render_prometheus(),
+        status=200,
+        mimetype="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @app.route("/ready", methods=["GET"])

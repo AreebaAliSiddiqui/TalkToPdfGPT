@@ -49,6 +49,14 @@ REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "talktopdf").strip() or "talkto
 TOKEN_BUDGET_PER_DAY = int(os.getenv("TOKEN_BUDGET_PER_DAY", "0") or "0")
 # Number of reverse proxies in front of the app whose X-Forwarded-For can be trusted.
 TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT", "0") or "0")
+# Observability & monitoring (all optional; /metrics works out of the box with no API key).
+METRICS_ENABLED = os.getenv("METRICS_ENABLED", "true").strip().lower() == "true"
+METRICS_AUTH_TOKEN = os.getenv("METRICS_AUTH_TOKEN", "").strip()
+SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
+SENTRY_ENVIRONMENT = os.getenv("SENTRY_ENVIRONMENT", "").strip()
+SENTRY_TRACES_SAMPLE_RATE = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.0") or "0.0")
+OTEL_EXPORTER_OTLP_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
+OTEL_SERVICE_NAME = os.getenv("OTEL_SERVICE_NAME", "talktopdf").strip() or "talktopdf"
 
 
 @lru_cache(maxsize=1)

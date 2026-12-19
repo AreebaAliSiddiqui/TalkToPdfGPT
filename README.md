@@ -368,6 +368,12 @@ S3_SECRET_ACCESS_KEY=...
 
 Works with AWS S3, Supabase Storage, Cloudflare R2, Backblaze B2, MinIO, and Google Cloud Storage (via `https://storage.googleapis.com` with HMAC keys). With `s3` enabled, the local directory becomes a cache: PDFs are uploaded on ingest, re-downloaded on demand for page previews after a restart, and deleted from the bucket together with their vectors on `DELETE /documents/<id>`.
 
+### Automated CD & Monitoring
+
+- **Container Publishing (`.github/workflows/cd.yml`):** On every push to `main` (or manual dispatch), GitHub Actions builds and publishes the Docker image to `ghcr.io/<owner>/<repo>` tagged with `latest` and `sha-<short>` using the built-in `GITHUB_TOKEN` (no external API key required; free for public repositories).
+- **Prometheus Metrics (`GET /metrics`):** Enabled by default with zero external dependencies or API keys. Exports `http_requests_total`, `http_request_duration_seconds` histograms, and `gemini_tokens_total`. Set `METRICS_AUTH_TOKEN` to require a bearer token or `METRICS_ENABLED=false` to disable.
+- **Sentry & OpenTelemetry (optional):** Set `SENTRY_DSN` (with optional `sentry-sdk[flask]` installed) for error tracking, or `OTEL_EXPORTER_OTLP_ENDPOINT` (with optional OpenTelemetry packages installed) for distributed tracing. Both are safely skipped when unset or when optional SDKs are not installed.
+
 ### Cloud Sync (Google Drive & Dropbox)
 
 The **Cloud Sync** panel in the sidebar connects a Google Drive or Dropbox account with read-only OAuth access, lets you choose a folder, and imports its PDFs into the existing ingestion pipeline. Only PDF files directly inside the selected folder are processed; subfolders are not traversed. Dropbox folder listings include nested folders with their paths so they can be selected directly. Notion is not implemented.
