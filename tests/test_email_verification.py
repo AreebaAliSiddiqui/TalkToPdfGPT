@@ -184,11 +184,15 @@ def test_conflict_at_completion_when_username_taken_meanwhile(verify_app):
 def test_existing_accounts_do_not_enumerate_at_signup(verify_app):
     store, outbox = verify_app
     store.create_user("alice", "hash", email=EMAIL, email_verified=True)
-    # Uniform 202 response prevents email/username enumeration, and no email/pending row is created.
-    r1 = _signup(app.test_client())
+    # Uniform 202 response and /verify page prevent email/username enumeration, and no email/pending row is created.
+    c1 = app.test_client()
+    r1 = _signup(c1)
     r2 = _signup(app.test_client(), username="alice2")
+    r_non_str = app.test_client().post("/auth/register", json={"username": "alice2", "email": 123, "password": "correct-horse"})
     assert r1.status_code == 202 and r1.get_json()["verification_required"] is True
     assert r2.status_code == 202 and r2.get_json()["verification_required"] is True
+    assert c1.get("/verify").status_code == 200
+    assert r_non_str.status_code == 400
     assert outbox == []
     assert store.pending == {}
 

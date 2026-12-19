@@ -19,6 +19,7 @@ from auth import (
     issue_token,
     login_session,
     logout_session,
+    normalize_email,
     public_user,
     register_user,
     resend_signup_code,
@@ -363,7 +364,8 @@ def auth_register():
         if _rate_limit_enforced() and not resend_limiter.is_allowed(request.remote_addr or "unknown"):
             return jsonify({"error": "Too many sign-up attempts. Please wait a few minutes and try again."}), 429
         session_pending = session.get(_PENDING_SESSION_KEY) or {}
-        presented_token = session_pending.get("signup_token") if session_pending.get("email") == (data.get("email") or "").strip().lower() else None
+        req_email = normalize_email(data.get("email"))
+        presented_token = session_pending.get("signup_token") if req_email and session_pending.get("email") == req_email else None
         try:
             pending = start_signup(
                 data.get("username"),
@@ -378,13 +380,12 @@ def auth_register():
             return jsonify({"error": "Unable to start sign-up."}), 500
         # A code sent moments ago is still valid (or suppressed to avoid enumeration/takeover), so don't send another.
         sent = _send_code(pending) if pending.get("code") else True
-        if pending.get("signup_token"):
-            session[_PENDING_SESSION_KEY] = {
-                "email": pending["email"],
-                "username": pending["username"],
-                "email_sent": sent,
-                "signup_token": pending["signup_token"],
-            }
+        session[_PENDING_SESSION_KEY] = {
+            "email": pending["email"],
+            "username": pending["username"],
+            "email_sent": sent,
+            "signup_token": pending.get("signup_token"),
+        }
         return jsonify({
             "verification_required": True,
             "email_sent": sent,
