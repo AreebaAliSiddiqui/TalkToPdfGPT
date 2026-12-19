@@ -3083,6 +3083,104 @@ async function checkReadiness() {
 }
 
 // ============================================================================
+// Usage Analytics Dashboard UI (#39)
+// ============================================================================
+
+const analyticsBtn = $("analytics-btn");
+const analyticsModal = $("analytics-modal");
+const closeAnalyticsModalBtn = $("close-analytics-modal");
+const analyticsDaysSelect = $("analytics-days-select");
+const analyticsBody = $("analytics-body");
+
+async function loadAnalyticsDashboard() {
+    if (!analyticsBody) return;
+    const days = analyticsDaysSelect ? analyticsDaysSelect.value : "30";
+    analyticsBody.innerHTML = '<p class="analytics-muted">Loading analytics...</p>';
+    try {
+        const res = await fetch(`/analytics?days=${encodeURIComponent(days)}`);
+        const data = await res.json();
+        if (!res.ok) {
+            analyticsBody.innerHTML = `<p class="analytics-muted">${escapeHtml(data.error || "Unable to load analytics.")}</p>`;
+            return;
+        }
+        const s = data.summary || {};
+        analyticsBody.innerHTML = "";
+
+        const kpis = document.createElement("div");
+        kpis.className = "analytics-kpis";
+        [
+            ["Total Queries", s.total_queries ?? 0],
+            ["Unanswered Gaps", s.unanswered_queries ?? 0],
+            ["Gemini Tokens", (s.total_tokens ?? 0).toLocaleString()],
+            ["PDFs / Pages", `${s.total_documents ?? 0} / ${s.total_pages ?? 0}`],
+        ].forEach(([label, val]) => {
+            const card = document.createElement("div");
+            card.className = "analytics-kpi";
+            card.innerHTML = `<span class="analytics-kpi-label">${escapeHtml(label)}</span><span class="analytics-kpi-value">${escapeHtml(String(val))}</span>`;
+            kpis.appendChild(card);
+        });
+        analyticsBody.appendChild(kpis);
+
+        const renderListSection = (titleText, items, emptyText, isGap = false) => {
+            const sec = document.createElement("div");
+            sec.className = "analytics-section";
+            const h = document.createElement("h4");
+            h.textContent = titleText;
+            sec.appendChild(h);
+            if (!items || !items.length) {
+                const p = document.createElement("p");
+                p.className = "analytics-muted";
+                p.textContent = emptyText;
+                sec.appendChild(p);
+                return sec;
+            }
+            const list = document.createElement("div");
+            list.className = "analytics-list";
+            items.forEach((item) => {
+                const row = document.createElement("div");
+                row.className = "analytics-row";
+                const q = document.createElement("span");
+                q.className = "analytics-row-q";
+                q.textContent = item.question;
+                q.title = item.question;
+                const badge = document.createElement("span");
+                badge.className = `analytics-badge${isGap ? " analytics-badge-warn" : ""}`;
+                badge.textContent = `${item.count}x`;
+                row.appendChild(q);
+                row.appendChild(badge);
+                list.appendChild(row);
+            });
+            sec.appendChild(list);
+            return sec;
+        };
+
+        analyticsBody.appendChild(
+            renderListSection("Top Questions", data.top_questions, "No questions asked in this period.")
+        );
+        analyticsBody.appendChild(
+            renderListSection("Unanswered & Low-Grounding Gaps", data.unanswered_gaps, "No unanswered query gaps found.", true)
+        );
+    } catch {
+        analyticsBody.innerHTML = '<p class="analytics-muted">Failed to load analytics.</p>';
+    }
+}
+
+if (analyticsBtn && analyticsModal) {
+    analyticsBtn.addEventListener("click", async () => {
+        analyticsModal.hidden = false;
+        openLayer(analyticsModal, { trigger: analyticsBtn, isModal: true, onClose: () => { analyticsModal.hidden = true; } });
+        await loadAnalyticsDashboard();
+    });
+}
+if (closeAnalyticsModalBtn && analyticsModal) {
+    closeAnalyticsModalBtn.addEventListener("click", () => closeLayer(analyticsModal));
+    analyticsModal.addEventListener("click", (e) => { if (e.target === analyticsModal) closeLayer(analyticsModal); });
+}
+if (analyticsDaysSelect) {
+    analyticsDaysSelect.addEventListener("change", () => loadAnalyticsDashboard());
+}
+
+// ============================================================================
 // Init
 // ============================================================================
 loadDocuments();
