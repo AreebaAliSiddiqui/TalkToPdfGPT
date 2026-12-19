@@ -91,9 +91,12 @@ def get_collection():
     return _cached_chroma_collection(backend, host, port, ssl, token, db_path, collection_name)
 
 
-def find_document_by_hash(document_hash):
+def find_document_by_hash(document_hash, owner_id=None):
+    where = {"document_hash": document_hash}
+    if owner_id is not None:
+        where["owner_id"] = owner_id
     results = get_collection().get(
-        where={"document_hash": document_hash},
+        where=where,
         include=["metadatas"],
     )
 

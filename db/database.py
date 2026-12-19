@@ -78,9 +78,95 @@ def init_db() -> bool:
         document_id TEXT PRIMARY KEY,
         filename TEXT NOT NULL,
         document_hash TEXT UNIQUE NOT NULL,
+        owner_id TEXT NOT NULL DEFAULT 'local',
         page_count INTEGER NOT NULL DEFAULT 0,
         chunk_count INTEGER NOT NULL DEFAULT 0,
         uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT 'local';
+    ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_document_hash_key;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_owner_hash ON documents(owner_id, document_hash);
+    CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id);
+
+    CREATE TABLE IF NOT EXISTS sync_connections (
+        connection_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        account_email TEXT,
+        access_token_encrypted TEXT,
+        refresh_token_encrypted TEXT,
+        token_expires_at TIMESTAMPTZ,
+        scopes TEXT,
+        status TEXT NOT NULL DEFAULT 'connected',
+        last_error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (owner_id, provider)
+    );
+
+    CREATE TABLE IF NOT EXISTS sync_sources (
+        source_id TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL REFERENCES sync_connections(connection_id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ready',
+        last_synced_at TIMESTAMPTZ,
+        last_error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (connection_id, external_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_sources_owner ON sync_sources(owner_id);
+
+    CREATE TABLE IF NOT EXISTS sync_external_files (
+        file_id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL REFERENCES sync_sources(source_id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL,
+        provider_file_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        modified_time TEXT,
+        remote_version TEXT,
+        document_id TEXT,
+        status TEXT NOT NULL DEFAULT 'discovered',
+        last_error TEXT,
+        claim_token TEXT,
+        claim_expires_at TIMESTAMPTZ,
+        last_synced_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (source_id, provider_file_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_files_owner ON sync_external_files(owner_id);
+    CREATE INDEX IF NOT EXISTS idx_sync_files_document ON sync_external_files(document_id);
+
+    CREATE TABLE IF NOT EXISTS sync_runs (
+        run_id TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL REFERENCES sync_connections(connection_id) ON DELETE CASCADE,
+        source_id TEXT NOT NULL REFERENCES sync_sources(source_id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running',
+        discovered INTEGER NOT NULL DEFAULT 0,
+        imported INTEGER NOT NULL DEFAULT 0,
+        updated INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        finished_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_runs_source ON sync_runs(source_id, started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS sync_oauth_states (
+        state_hash TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
     CREATE TABLE IF NOT EXISTS conversations (
@@ -146,24 +232,43 @@ def check_db_health() -> bool:
             return cur.fetchone()[0] == 1
 
 
-def upsert_document(document_id: str, filename: str, document_hash: str, page_count: int, chunk_count: int) -> None:
+def upsert_document(
+    document_id: str,
+    filename: str,
+    document_hash: str,
+    page_count: int,
+    chunk_count: int,
+    owner_id: str | None = None,
+) -> None:
     if not is_db_configured():
         return
     _ensure_schema()
-    sql = """
-    INSERT INTO documents (document_id, filename, document_hash, page_count, chunk_count)
-    VALUES (%s, %s, %s, %s, %s)
-    ON CONFLICT (document_id) DO UPDATE SET
-        filename = EXCLUDED.filename,
-        page_count = EXCLUDED.page_count,
-        chunk_count = EXCLUDED.chunk_count;
-    """
+    if owner_id is None:
+        sql = """
+        INSERT INTO documents (document_id, filename, document_hash, page_count, chunk_count)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (document_id) DO UPDATE SET
+            filename = EXCLUDED.filename,
+            page_count = EXCLUDED.page_count,
+            chunk_count = EXCLUDED.chunk_count;
+        """
+        params = (document_id, filename, document_hash, page_count, chunk_count)
+    else:
+        sql = """
+        INSERT INTO documents (document_id, filename, document_hash, owner_id, page_count, chunk_count)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT (document_id) DO UPDATE SET
+            filename = EXCLUDED.filename,
+            page_count = EXCLUDED.page_count,
+            chunk_count = EXCLUDED.chunk_count;
+        """
+        params = (document_id, filename, document_hash, owner_id, page_count, chunk_count)
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, (document_id, filename, document_hash, page_count, chunk_count))
+            cur.execute(sql, params)
 
 
-def db_list_documents() -> list[dict]:
+def db_list_documents(owner_id: str | None = None) -> list[dict]:
     if not is_db_configured():
         return []
     _ensure_schema()
@@ -171,11 +276,17 @@ def db_list_documents() -> list[dict]:
     SELECT document_id, filename, page_count, chunk_count,
            to_char(uploaded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS uploaded_at
     FROM documents
+    {where}
     ORDER BY uploaded_at DESC;
     """
+    params = ()
+    where = ""
+    if owner_id is not None:
+        where = "WHERE owner_id = %s"
+        params = (owner_id,)
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(sql)
+            cur.execute(sql.format(where=where), params)
             return [dict(row) for row in cur.fetchall()]
 
 

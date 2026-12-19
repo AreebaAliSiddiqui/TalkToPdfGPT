@@ -33,12 +33,15 @@ def _report_progress(progress_callback, stage, progress, message=None):
         logger.warning("Ingestion progress callback failed", exc_info=True)
 
 
-def ingest_pdf(file_path, filename=None, progress_callback=None):
+def ingest_pdf(file_path, filename=None, progress_callback=None, owner_id=None):
     _report_progress(progress_callback, "extracting", 5)
 
     document_hash = calculate_file_hash(file_path)
 
-    existing_document_id = find_document_by_hash(document_hash)
+    if owner_id is not None:
+        existing_document_id = find_document_by_hash(document_hash, owner_id=owner_id)
+    else:
+        existing_document_id = find_document_by_hash(document_hash)
 
     if existing_document_id:
         _report_progress(progress_callback, "saving", 55)
@@ -49,7 +52,13 @@ def ingest_pdf(file_path, filename=None, progress_callback=None):
             _report_progress(progress_callback, "chunking", 80)
             chunks = chunk_text(pages)
             display_name = filename or os.path.basename(file_path)
-            upsert_document(existing_document_id, display_name, document_hash, len(pages), len(chunks))
+            if owner_id is not None:
+                upsert_document(
+                    existing_document_id, display_name, document_hash, len(pages), len(chunks),
+                    owner_id=owner_id,
+                )
+            else:
+                upsert_document(existing_document_id, display_name, document_hash, len(pages), len(chunks))
         _report_progress(progress_callback, "ready", 100)
         return existing_document_id
 
@@ -68,8 +77,9 @@ def ingest_pdf(file_path, filename=None, progress_callback=None):
     display_name = filename or os.path.basename(file_path)
     uploaded_at = datetime.now(timezone.utc).isoformat()
 
-    metadata_list = [
-        {
+    metadata_list = []
+    for chunk in chunks:
+        metadata = {
             "page_number": chunk["page_number"],
             "chunk_number": chunk["chunk_number"],
             "document_id": document_id,
@@ -77,8 +87,9 @@ def ingest_pdf(file_path, filename=None, progress_callback=None):
             "filename": display_name,
             "uploaded_at": uploaded_at,
         }
-        for chunk in chunks
-    ]
+        if owner_id is not None:
+            metadata["owner_id"] = owner_id
+        metadata_list.append(metadata)
 
     # Persist the PDF first so a storage failure never leaves vectors without a file.
     _report_progress(progress_callback, "saving", 75)
@@ -89,6 +100,12 @@ def ingest_pdf(file_path, filename=None, progress_callback=None):
     except Exception:
         delete_pdf(document_id)
         raise
-    upsert_document(document_id, display_name, document_hash, len(pages), len(chunks))
+    if owner_id is not None:
+        upsert_document(
+            document_id, display_name, document_hash, len(pages), len(chunks),
+            owner_id=owner_id,
+        )
+    else:
+        upsert_document(document_id, display_name, document_hash, len(pages), len(chunks))
     _report_progress(progress_callback, "ready", 100)
     return document_id
