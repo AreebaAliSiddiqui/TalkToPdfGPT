@@ -22,6 +22,18 @@ def google_redirect_uri():
     return os.getenv("GOOGLE_OAUTH_REDIRECT_URI", "").strip()
 
 
+def dropbox_client_id():
+    return os.getenv("DROPBOX_OAUTH_CLIENT_ID", "").strip()
+
+
+def dropbox_client_secret():
+    return os.getenv("DROPBOX_OAUTH_CLIENT_SECRET", "").strip()
+
+
+def dropbox_redirect_uri():
+    return os.getenv("DROPBOX_OAUTH_REDIRECT_URI", "").strip()
+
+
 def token_encryption_key():
     return os.getenv("SYNC_TOKEN_ENCRYPTION_KEY", "").strip()
 

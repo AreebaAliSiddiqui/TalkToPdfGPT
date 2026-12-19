@@ -327,9 +327,9 @@ S3_SECRET_ACCESS_KEY=...
 
 Works with AWS S3, Supabase Storage, Cloudflare R2, Backblaze B2, MinIO, and Google Cloud Storage (via `https://storage.googleapis.com` with HMAC keys). With `s3` enabled, the local directory becomes a cache: PDFs are uploaded on ingest, re-downloaded on demand for page previews after a restart, and deleted from the bucket together with their vectors on `DELETE /documents/<id>`.
 
-### Cloud Sync (Google Drive)
+### Cloud Sync (Google Drive & Dropbox)
 
-The **Cloud Sync** panel in the sidebar connects a Google Drive account with read-only OAuth access, lets you choose a Drive folder, and imports its PDFs into the existing ingestion pipeline. Only `application/pdf` files directly inside the selected folder are processed; subfolders are not traversed. Dropbox and Notion are not implemented yet.
+The **Cloud Sync** panel in the sidebar connects a Google Drive or Dropbox account with read-only OAuth access, lets you choose a folder, and imports its PDFs into the existing ingestion pipeline. Only PDF files directly inside the selected folder are processed; subfolders are not traversed. Dropbox folder listings include nested folders with their paths so they can be selected directly. Notion is not implemented.
 
 Google Cloud setup:
 
@@ -346,17 +346,44 @@ SYNC_TOKEN_ENCRYPTION_KEY=<Fernet key>
 DATABASE_URL=postgresql://...
 ```
 
+Dropbox setup:
+
+1. In the Dropbox App Console, create an app with **Scoped access** and the access type that fits your use case (App folder or Full Dropbox).
+2. In the app's **Permissions** tab, enable only:
+   - `account_info.read`
+   - `files.metadata.read`
+   - `files.content.read`
+3. In the app's **Settings** tab, add this exact OAuth 2 redirect URI:
+   `http://localhost:5000/sync/dropbox/callback` (replace with your deployed origin, including scheme, host, port, and path).
+4. Set the server environment variables (Dropbox calls these the **App key** and **App secret**):
+
+```env
+DROPBOX_OAUTH_CLIENT_ID=<Dropbox App key>
+DROPBOX_OAUTH_CLIENT_SECRET=<Dropbox App secret>
+DROPBOX_OAUTH_REDIRECT_URI=http://localhost:5000/sync/dropbox/callback
+SYNC_TOKEN_ENCRYPTION_KEY=<Fernet key>
+DATABASE_URL=postgresql://...
+```
+
 Generate a Fernet key once with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and keep it secret. If `SYNC_TOKEN_ENCRYPTION_KEY` is omitted, tokens are encrypted with a key derived from `FLASK_SECRET_KEY` and a warning is logged; set an explicit key in production and do not rotate it while connections exist (otherwise users must reconnect). OAuth access and refresh tokens are encrypted at rest and are never returned by the API or written to logs.
 
 Sync behavior:
 
-- OAuth state is single-use, expires after `SYNC_OAUTH_STATE_TTL_SECONDS`, and is bound to the initiating owner. The app requests only `https://www.googleapis.com/auth/drive.readonly`.
-- Use the **Cloud Sync** panel to connect, pick a folder, and click **Sync now**. `POST /sync/sources/<source_id>/run` performs an immediate sync in the request.
-- Files are tracked by Drive file ID, MD5 checksum (falling back to modified time/size if Drive omits it), and local `document_id`. Unchanged files are skipped; changed files are re-ingested and the mapping is updated. Old document versions are left in the library rather than deleted automatically.
-- Concurrent syncs for the same source use per-file database claims (`SYNC_CLAIM_TTL_SECONDS`) so a file is not downloaded twice. Transient Drive/download failures are retried (`SYNC_HTTP_ATTEMPTS`, `SYNC_FILE_ATTEMPTS`, `SYNC_RETRY_BACKOFF_SECONDS`).
-- If a user deletes an imported document locally, its sync mapping is cleared and the next sync imports it again if it still exists in Drive. Removing a synced folder or disconnecting the account keeps already imported documents. Disconnecting revokes the Google token when possible and deletes the stored tokens.
-- If Google revokes or expires the connection, the connection is marked `needs_reauth`; use **Reconnect Google Drive**. A failed sync records counts and the error on the source and its latest run.
+- OAuth state is single-use, expires after `SYNC_OAUTH_STATE_TTL_SECONDS`, and is bound to the initiating owner. Google requests only `https://www.googleapis.com/auth/drive.readonly`. Dropbox requests offline access with only `account_info.read`, `files.metadata.read`, and `files.content.read`; neither provider requests write access.
+- Use the **Cloud Sync** panel to select a provider, connect an account, pick a folder, and click **Sync now**. `POST /sync/sources/<source_id>/run` performs an immediate sync in the request. Multiple connected accounts appear separately by provider and account email.
+- Files are tracked by provider file ID. Google Drive uses the MD5 checksum, falling back to modified time/size. Dropbox uses the file revision, falling back to content hash and then modified time/size. Folder and file IDs are stable, so moving or renaming a Dropbox folder or file does not create duplicates; unchanged files are skipped, changed files are re-ingested, and the mapping is updated. Old document versions are left in the library rather than deleted automatically.
+- Concurrent syncs for the same source use per-file database claims (`SYNC_CLAIM_TTL_SECONDS`) so a file is not downloaded twice. Transient cloud/download failures are retried (`SYNC_HTTP_ATTEMPTS`, `SYNC_FILE_ATTEMPTS`, `SYNC_RETRY_BACKOFF_SECONDS`), including Dropbox rate-limit responses with `Retry-After`.
+- If a user deletes an imported document locally, its sync mapping is cleared and the next sync imports it again if it still exists in the cloud folder. Removing a synced folder or disconnecting the account keeps already imported documents. Disconnecting revokes the provider token when possible and deletes the stored tokens.
+- If Google or Dropbox revokes or expires access, the connection is marked `needs_reauth`; use **Reconnect Google Drive** or **Reconnect Dropbox**. Dropbox refresh tokens are used automatically for expired access tokens. A failed sync records counts and the error on the source and its latest run.
 - Uploaded PDFs are subject to `SYNC_MAX_FILE_BYTES` (default 10 MB), and downloads are validated as PDFs before ingestion.
+
+Manual Dropbox verification (requires your own Dropbox app and test account; live OAuth is not exercised by the mocked automated tests):
+
+1. Put the Dropbox variables above in `.env` or your process environment, restart the app, and confirm `GET /sync/providers` shows `dropbox` with `"configured": true` and no `missing_configuration` entries.
+2. Open **Cloud Sync**, select **Dropbox**, and click **Connect Dropbox**. Sign in and authorize. Confirm you return to the app with a connected Dropbox account and that no tokens appear in the URL, page source, or `/sync/connections` response.
+3. Add a small test PDF directly inside a Dropbox folder, choose that folder in the panel, click **Add folder**, then **Sync now**. Confirm the PDF appears in the library and the run reports one import.
+4. Click **Sync now** again and confirm the run skips the unchanged file. Replace the PDF's contents in Dropbox, sync again, and confirm the existing mapping updates without creating a duplicate. Rename the file or its parent folder in Dropbox, sync again, and confirm no duplicate is created.
+5. Delete the PDF from Dropbox and sync again; already imported library documents should remain. Disconnect the account and confirm the connection is removed and the app displays no tokens. For scheduled syncing, run `python -m cloud_sync.worker --once` or the normal worker loop.
 
 For scheduled syncs, run the polling worker (no webhooks):
 

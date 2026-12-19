@@ -507,11 +507,15 @@
             <button type="button" id="close-cloud-sync-modal" class="icon-close-btn" aria-label="Close cloud sync">×</button>
         </div>
         <div class="modal-body cloud-sync-body">
-            <p class="cloud-sync-lede">Import PDFs from a Google Drive folder. Sync only reads PDFs you select; it never edits or deletes Drive files.</p>
+            <p class="cloud-sync-lede">Import PDFs from a Google Drive or Dropbox folder. Sync only reads PDFs you select; it never edits or deletes cloud files.</p>
             <div id="cloud-sync-message" class="upload-status cloud-sync-message" role="status" aria-live="polite" hidden></div>
             <section class="cloud-sync-section">
                 <div class="cloud-sync-section-head">
-                    <h4>Google Drive account</h4>
+                    <h4>Cloud storage accounts</h4>
+                </div>
+                <div class="cloud-folder-row">
+                    <label for="cloud-provider-select" class="sr-only">Cloud storage provider</label>
+                    <select id="cloud-provider-select" class="cloud-folder-select"></select>
                     <button type="button" id="cloud-connect-btn" class="primary-button">Connect Google Drive</button>
                 </div>
                 <p id="cloud-config-hint" class="cloud-sync-hint" hidden></p>
@@ -522,11 +526,15 @@
                     <h4>Sync a folder</h4>
                 </div>
                 <div class="cloud-folder-row">
-                    <label for="cloud-folder-select" class="sr-only">Google Drive folder</label>
+                    <label for="cloud-connection-select" class="sr-only">Cloud storage account</label>
+                    <select id="cloud-connection-select" class="cloud-folder-select"></select>
+                </div>
+                <div class="cloud-folder-row">
+                    <label for="cloud-folder-select" class="sr-only">Cloud storage folder</label>
                     <select id="cloud-folder-select" class="cloud-folder-select"></select>
                     <button type="button" id="cloud-add-folder-btn" class="secondary-button">Add folder</button>
                 </div>
-                <p id="cloud-folder-empty" class="cloud-sync-hint" hidden>No folders were found in this Google Drive account.</p>
+                <p id="cloud-folder-empty" class="cloud-sync-hint" hidden>No folders were found in this cloud account.</p>
             </section>
             <section class="cloud-sync-section">
                 <div class="cloud-sync-section-head">

@@ -70,7 +70,12 @@ def _error_response(exc):
 
 
 def _callback_uri(provider_name):
-    configured = config.google_redirect_uri() if provider_name == "google_drive" else ""
+    redirect_uris = {
+        "google_drive": config.google_redirect_uri,
+        "dropbox": config.dropbox_redirect_uri,
+    }
+    getter = redirect_uris.get(provider_name)
+    configured = getter() if getter else ""
     if configured:
         return configured
     return url_for("cloud_sync.oauth_callback", provider=provider_name, _external=True)
