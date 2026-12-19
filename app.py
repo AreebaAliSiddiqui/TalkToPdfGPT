@@ -111,11 +111,16 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 app.config["AUTH_ENABLED"] = AUTH_ENABLED
 app.config["SESSION_COOKIE_HTTPONLY"] = True
-app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.getenv(
-    "SESSION_COOKIE_SECURE",
-    "true" if os.getenv("FLASK_ENV", "").lower() == "production" else "false",
-).lower() == "true"
+_samesite = os.getenv("SESSION_COOKIE_SAMESITE", "Lax").strip() or "Lax"
+app.config["SESSION_COOKIE_SAMESITE"] = _samesite
+app.config["SESSION_COOKIE_SECURE"] = (
+    _samesite.lower() == "none"
+    or os.getenv(
+        "SESSION_COOKIE_SECURE",
+        "true" if os.getenv("FLASK_ENV", "").lower() == "production" else "false",
+    ).lower() == "true"
+)
+app.config["ALLOW_IFRAME_EMBED"] = os.getenv("ALLOW_IFRAME_EMBED", "false").lower() == "true"
 
 
 def validate_auth_secret_key(flask_app=app) -> None:
@@ -223,7 +228,8 @@ def _before_request():
 @app.after_request
 def _after_request(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    if not app.config.get("ALLOW_IFRAME_EMBED"):
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     if request.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
