@@ -58,23 +58,33 @@ _WIDGET_JS = r"""(function () {
     '<style>' +
     ':host{all:initial;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}' +
     '.btn{position:fixed;right:20px;bottom:20px;z-index:2147483000;background:' + accent + ';color:#fff;border:none;border-radius:999px;padding:12px 18px;font-size:14px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.22);}' +
-    '.panel{position:fixed;right:20px;bottom:76px;z-index:2147483000;width:360px;max-width:calc(100vw - 32px);height:480px;max-height:calc(100vh - 104px);background:#fff;color:#1b1a17;border:1px solid #e2d9c6;border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.24);display:none;flex-direction:column;overflow:hidden;}' +
+    '.panel{position:fixed;right:20px;bottom:76px;z-index:2147483000;width:370px;max-width:calc(100vw - 32px);height:500px;max-height:calc(100vh - 104px);background:#fff;color:#1b1a17;border:1px solid #e2d9c6;border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.24);display:none;flex-direction:column;overflow:hidden;}' +
     '.panel.open{display:flex;}' +
-    '.head{padding:12px 14px;background:' + accent + ';color:#fff;display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:14px;}' +
+    '.head{padding:12px 14px;background:' + accent + ';color:#fff;display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600;font-size:14px;}' +
+    '.head-actions{display:flex;align-items:center;gap:8px;}' +
+    '.clear-btn{background:rgba(255,255,255,.18);border:none;color:#fff;font-size:11px;padding:4px 8px;border-radius:6px;cursor:pointer;}' +
+    '.clear-btn:hover{background:rgba(255,255,255,.28);}' +
     '.close{background:none;border:none;color:#fff;font-size:18px;cursor:pointer;line-height:1;}' +
     '.msgs{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px;background:#faf8f4;}' +
-    '.msg{padding:9px 12px;border-radius:10px;font-size:13px;line-height:1.5;max-width:88%;white-space:pre-wrap;word-break:break-word;}' +
+    '.msg{padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.55;max-width:90%;white-space:pre-wrap;word-break:break-word;}' +
     '.msg.user{align-self:flex-end;background:' + accent + ';color:#fff;}' +
     '.msg.bot{align-self:flex-start;background:#fff;border:1px solid #e2d9c6;color:#1b1a17;}' +
-    '.src{margin-top:6px;font-size:11px;color:#5c574c;}' +
+    '.msg.bot.typing{color:#5c574c;font-style:italic;}' +
+    '.meta{margin-top:8px;padding-top:6px;border-top:1px solid #efe8da;display:flex;flex-wrap:wrap;gap:6px;align-items:center;}' +
+    '.pill{font-size:11px;padding:2px 7px;border-radius:999px;background:#efe8da;color:#3b382f;font-weight:600;}' +
+    '.pill.High{background:#e4f3ea;color:#1f7a4d;}' +
+    '.pill.Medium{background:#fff4d6;color:#8a4b00;}' +
+    '.pill.Low{background:#fbedee;color:#9f2d3b;}' +
+    '.src{font-size:11px;color:#5c574c;background:#f6f1e7;padding:2px 7px;border-radius:6px;border:1px solid #e2d9c6;}' +
     '.form{display:flex;gap:8px;padding:10px;border-top:1px solid #e2d9c6;background:#fff;}' +
     '.inp{flex:1;border:1px solid #cfc3a8;border-radius:8px;padding:8px 10px;font-size:13px;outline:none;}' +
+    '.inp:focus{border-color:' + accent + ';}' +
     '.send{background:' + accent + ';color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;}' +
     '.send:disabled{opacity:.5;cursor:not-allowed;}' +
     '</style>' +
     '<button class="btn" type="button" aria-label="Open docs assistant">' + title.replace(/</g, "&lt;") + '</button>' +
     '<div class="panel" role="dialog" aria-label="' + title.replace(/"/g, "&quot;") + '">' +
-    '  <div class="head"><span>' + title.replace(/</g, "&lt;") + '</span><button class="close" type="button" aria-label="Close">×</button></div>' +
+    '  <div class="head"><span>' + title.replace(/</g, "&lt;") + '</span><div class="head-actions"><button class="clear-btn" type="button">Clear</button><button class="close" type="button" aria-label="Close">×</button></div></div>' +
     '  <div class="msgs"><div class="msg bot">Ask anything about our documentation.</div></div>' +
     '  <form class="form"><input class="inp" type="text" placeholder="Ask a question..." required><button class="send" type="submit">Ask</button></form>' +
     '</div>';
@@ -82,6 +92,7 @@ _WIDGET_JS = r"""(function () {
   document.body.appendChild(root);
   var btn = shadow.querySelector(".btn");
   var panel = shadow.querySelector(".panel");
+  var clearBtn = shadow.querySelector(".clear-btn");
   var closeBtn = shadow.querySelector(".close");
   var msgs = shadow.querySelector(".msgs");
   var form = shadow.querySelector(".form");
@@ -90,6 +101,7 @@ _WIDGET_JS = r"""(function () {
 
   btn.addEventListener("click", function () { panel.classList.toggle("open"); if (panel.classList.contains("open")) inp.focus(); });
   closeBtn.addEventListener("click", function () { panel.classList.remove("open"); });
+  clearBtn.addEventListener("click", function () { msgs.innerHTML = '<div class="msg bot">Ask anything about our documentation.</div>'; });
 
   form.addEventListener("submit", async function (e) {
     e.preventDefault();
@@ -104,8 +116,8 @@ _WIDGET_JS = r"""(function () {
     msgs.appendChild(uDiv);
 
     var bDiv = document.createElement("div");
-    bDiv.className = "msg bot";
-    bDiv.textContent = "Searching docs...";
+    bDiv.className = "msg bot typing";
+    bDiv.textContent = "Searching documentation...";
     msgs.appendChild(bDiv);
     msgs.scrollTop = msgs.scrollHeight;
 
@@ -116,6 +128,7 @@ _WIDGET_JS = r"""(function () {
         body: JSON.stringify({ question: q })
       });
       if (!res.ok) {
+        bDiv.classList.remove("typing");
         var err = await res.json().catch(function () { return {}; });
         bDiv.textContent = err.error || ("Request failed (" + res.status + ")");
         return;
@@ -125,6 +138,7 @@ _WIDGET_JS = r"""(function () {
       var buf = "";
       var answer = "";
       var sources = [];
+      var groundedness = null;
       while (true) {
         var chunk = await reader.read();
         if (chunk.done) break;
@@ -135,23 +149,43 @@ _WIDGET_JS = r"""(function () {
           var line = parts[i].trim();
           if (line.indexOf("data:") !== 0) continue;
           var ev = JSON.parse(line.slice(5).trim());
-          if (ev.type === "sources") sources = ev.sources || [];
-          else if (ev.type === "token") {
+          if (ev.type === "sources") {
+            sources = ev.sources || [];
+            if (!answer) bDiv.textContent = "Writing answer...";
+          } else if (ev.type === "token") {
+            bDiv.classList.remove("typing");
             answer += ev.text;
             bDiv.textContent = answer;
             msgs.scrollTop = msgs.scrollHeight;
+          } else if (ev.type === "done") {
+            groundedness = ev.groundedness || null;
           } else if (ev.type === "error") {
+            bDiv.classList.remove("typing");
             bDiv.textContent = ev.error || "Error generating answer.";
           }
         }
       }
-      if (sources.length) {
-        var sDiv = document.createElement("div");
-        sDiv.className = "src";
-        sDiv.textContent = "Sources: " + sources.map(function (s) { return (s.filename || "Doc") + " p." + s.page_number; }).join(", ");
-        bDiv.appendChild(sDiv);
+      bDiv.classList.remove("typing");
+      if (sources.length || groundedness) {
+        var mDiv = document.createElement("div");
+        mDiv.className = "meta";
+        if (groundedness && groundedness.level) {
+          var gSpan = document.createElement("span");
+          gSpan.className = "pill " + groundedness.level;
+          gSpan.textContent = groundedness.level + " grounding";
+          mDiv.appendChild(gSpan);
+        }
+        for (var j = 0; j < sources.length; j++) {
+          var s = sources[j];
+          var sSpan = document.createElement("span");
+          sSpan.className = "src";
+          sSpan.textContent = "[" + (s.index || (j + 1)) + "] " + (s.filename || "Doc") + " p." + s.page_number;
+          mDiv.appendChild(sSpan);
+        }
+        bDiv.appendChild(mDiv);
       }
     } catch (err) {
+      bDiv.classList.remove("typing");
       bDiv.textContent = "Network error contacting docs assistant.";
     } finally {
       send.disabled = false;

@@ -3101,6 +3101,7 @@ let lastCreatedWidgetKey = null;
 
 async function refreshApiKeysList() {
     if (!apiKeysListEl) return;
+    apiKeysListEl.innerHTML = '<p class="api-keys-muted">Loading API keys...</p>';
     try {
         const res = await fetch("/api-keys");
         const data = await res.json();
@@ -3171,22 +3172,28 @@ if (apiKeyCreateForm) {
             showToast("Select at least one PDF in the sidebar first.", { type: "error" });
             return;
         }
-        const r = await fetch("/api-keys", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name, document_ids: docIds }),
-        });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) {
-            showToast(j.error || "Could not create API key.", { type: "error" });
-            return;
+        const submitBtn = apiKeyCreateForm.querySelector('button[type="submit"]');
+        if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Generating..."; }
+        try {
+            const r = await fetch("/api-keys", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name, document_ids: docIds }),
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) {
+                showToast(j.error || "Could not create API key.", { type: "error" });
+                return;
+            }
+            lastCreatedWidgetKey = j.api_key.api_key;
+            apiKeyNameInput.value = "";
+            apiKeySnippetOutput.value = `<script src="${window.location.origin}/widget.js" data-api-key="${lastCreatedWidgetKey}" data-title="Ask our Docs"><\/script>`;
+            apiKeyCreatedBox.hidden = false;
+            showToast("Scoped API key created.");
+            await refreshApiKeysList();
+        } finally {
+            if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Generate Key"; }
         }
-        lastCreatedWidgetKey = j.api_key.api_key;
-        apiKeyNameInput.value = "";
-        apiKeySnippetOutput.value = `<script src="${window.location.origin}/widget.js" data-api-key="${lastCreatedWidgetKey}" data-title="Ask our Docs"><\/script>`;
-        apiKeyCreatedBox.hidden = false;
-        showToast("Scoped API key created.");
-        await refreshApiKeysList();
     });
 }
 if (apiKeyCopySnippetBtn) {
