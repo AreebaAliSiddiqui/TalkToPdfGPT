@@ -409,3 +409,340 @@ def test_notion_owner_isolation_and_no_tokens_in_responses(notion_app_env, monke
         headers={"X-Sync-Owner-Id": "user-b"},
     ).status_code == 404
     assert client.delete(f"/sync/connections/{cid}", headers={"X-Sync-Owner-Id": "user-b"}).status_code == 404
+
+
+class FakeStreamResponse:
+    def __init__(self, status_code=200, chunks=None, headers=None, payload=None):
+        self.status_code = status_code
+        self._chunks = chunks if chunks is not None else []
+        self.headers = headers or {}
+        self._payload = payload
+        self.closed = False
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("no json")
+        return self._payload
+
+    def iter_content(self, chunk_size=1024):
+        for chunk in self._chunks:
+            yield chunk
+
+    def close(self):
+        self.closed = True
+
+
+def test_notion_list_pdf_files_nested_child_pages_and_exclusions(notion_env, monkeypatch):
+    pages = {
+        "root-page": {
+            "id": "root-page",
+            "in_trash": False,
+            "properties": {"title": {"type": "title", "title": [{"plain_text": "Root Docs"}]}},
+        }
+    }
+    children = {
+        "root-page": [
+            {
+                "id": "pdf-caption-1234",
+                "type": "pdf",
+                "in_trash": False,
+                "last_edited_time": "2026-12-01T10:00:00.000Z",
+                "pdf": {
+                    "type": "file",
+                    "file": {"url": "https://files.notion.example/a.pdf"},
+                    "caption": [{"plain_text": "Quarterly Report: Q4/2026"}],
+                },
+            },
+            {
+                "id": "pdf-nocap-5678",
+                "type": "pdf",
+                "in_trash": False,
+                "last_edited_time": "2026-12-01T11:00:00.000Z",
+                "pdf": {
+                    "type": "file",
+                    "file": {"url": "https://files.notion.example/b.pdf"},
+                    "caption": [],
+                },
+            },
+            {
+                "id": "pdf-external",
+                "type": "pdf",
+                "in_trash": False,
+                "pdf": {"type": "external", "external": {"url": "https://example.com/ext.pdf"}},
+            },
+            {
+                "id": "file-non-pdf",
+                "type": "file",
+                "in_trash": False,
+                "file": {"type": "file", "name": "notes.docx", "file": {"url": "https://files.notion.example/n.docx"}},
+            },
+            {
+                "id": "pdf-trashed",
+                "type": "pdf",
+                "in_trash": True,
+                "pdf": {"type": "file", "file": {"url": "https://files.notion.example/t.pdf"}},
+            },
+            {
+                "id": "db-1",
+                "type": "child_database",
+                "in_trash": False,
+            },
+            {
+                "id": "toggle-1",
+                "type": "toggle",
+                "has_children": True,
+                "in_trash": False,
+            },
+            {
+                "id": "child-page-1",
+                "type": "child_page",
+                "child_page": {"title": "Nested Page"},
+                "in_trash": False,
+            },
+            {
+                "id": "inaccessible-page",
+                "type": "child_page",
+                "child_page": {"title": "Locked"},
+                "in_trash": False,
+            },
+        ],
+        "toggle-1": [
+            {
+                "id": "file-pdf-nested",
+                "type": "file",
+                "in_trash": False,
+                "last_edited_time": "2026-12-02T09:00:00.000Z",
+                "file": {
+                    "type": "file",
+                    "name": "Architecture Guide.PDF",
+                    "file": {"url": "https://files.notion.example/arch.pdf"},
+                },
+            },
+            # Cycle back to root-page
+            {
+                "id": "root-page",
+                "type": "child_page",
+                "child_page": {"title": "Root Docs"},
+                "in_trash": False,
+            },
+        ],
+        "child-page-1": [
+            {
+                "id": "pdf-in-child",
+                "type": "pdf",
+                "in_trash": False,
+                "last_edited_time": "2026-12-03T12:00:00.000Z",
+                "pdf": {
+                    "type": "file",
+                    "file": {"url": "https://files.notion.example/child.pdf"},
+                    "caption": [],
+                },
+            },
+        ],
+    }
+
+    def fake_get(url, headers=None, params=None, timeout=None, stream=False, allow_redirects=True):
+        if url == f"{n.PAGES_URL}/root-page":
+            return FakeResponse(200, pages["root-page"])
+        if url == f"{n.BLOCKS_URL}/inaccessible-page/children":
+            return FakeResponse(403, {"code": "restricted_resource"})
+        for block_id, items in children.items():
+            if url == f"{n.BLOCKS_URL}/{block_id}/children":
+                return FakeResponse(200, {"results": items, "has_more": False})
+        raise AssertionError(f"Unexpected GET {url}")
+
+    monkeypatch.setattr(n.requests, "get", fake_get)
+    provider = get_provider("notion")
+    files = provider.list_pdf_files("ntn_access_1", "root-page")
+    by_id = {f.id: f for f in files}
+    assert set(by_id.keys()) == {"pdf-caption-1234", "pdf-nocap-5678", "file-pdf-nested", "pdf-in-child"}
+    assert by_id["pdf-caption-1234"].name == "Quarterly Report Q4 2026.pdf"
+    assert by_id["pdf-caption-1234"].version == "modified:2026-12-01T10:00:00.000Z"
+    assert by_id["pdf-nocap-5678"].name == "Root Docs pdfnocap.pdf"
+    assert by_id["file-pdf-nested"].name == "Architecture Guide.pdf"
+    assert by_id["pdf-in-child"].name == "Nested Page pdfinchi.pdf"
+    assert all(f.content_hash is None and f.md5 is None and f.revision is None for f in files)
+
+
+def test_notion_list_pdf_files_respects_depth_cap(notion_env, monkeypatch):
+    def fake_get(url, headers=None, params=None, timeout=None, **kwargs):
+        if url.startswith(f"{n.PAGES_URL}/"):
+            return FakeResponse(200, {"id": "p0", "properties": {"title": {"type": "title", "title": [{"plain_text": "P0"}]}}})
+        if "/children" in url:
+            current = url.split(f"{n.BLOCKS_URL}/")[1].split("/children")[0]
+            depth = int(current[1:])
+            return FakeResponse(200, {
+                "results": [
+                    {"id": f"p{depth + 1}", "type": "child_page", "child_page": {"title": f"P{depth + 1}"}}
+                ],
+                "has_more": False,
+            })
+        raise AssertionError(url)
+
+    monkeypatch.setattr(n.requests, "get", fake_get)
+    calls_made = []
+    orig_get = fake_get
+
+    def tracking_get(url, **kwargs):
+        calls_made.append(url)
+        return orig_get(url, **kwargs)
+
+    monkeypatch.setattr(n.requests, "get", tracking_get)
+    provider = get_provider("notion")
+    assert provider.list_pdf_files("ntn_access_1", "p0") == []
+    child_calls = [u for u in calls_made if "/children" in u]
+    assert len(child_calls) == n.MAX_BLOCK_DEPTH + 1
+
+
+def test_notion_download_refetches_block_and_strips_auth_header(notion_env, monkeypatch, tmp_path):
+    block_fetches = {"count": 0}
+    file_host_headers = []
+
+    def fake_get(url, headers=None, params=None, timeout=None, stream=False, allow_redirects=True):
+        if url == f"{n.BLOCKS_URL}/blk-1":
+            block_fetches["count"] += 1
+            return FakeResponse(200, {
+                "id": "blk-1",
+                "type": "pdf",
+                "in_trash": False,
+                "pdf": {
+                    "type": "file",
+                    "file": {"url": f"https://files.notion.example/signed-{block_fetches['count']}.pdf"},
+                },
+            })
+        if url.startswith("https://files.notion.example/"):
+            file_host_headers.append(dict(headers or {}))
+            if url.endswith("signed-1.pdf"):
+                # Simulate expired signed URL -> forces re-fetch of block
+                return FakeStreamResponse(403, chunks=[])
+            return FakeStreamResponse(200, chunks=[b"%PDF-1.4\nhello world"])
+        raise AssertionError(f"Unexpected GET {url}")
+
+    monkeypatch.setattr(n.requests, "get", fake_get)
+    provider = get_provider("notion")
+    dest = tmp_path / "out.pdf"
+    result = provider.download_file("ntn_secret_token", "blk-1", str(dest))
+    assert result == str(dest)
+    assert dest.read_bytes() == b"%PDF-1.4\nhello world"
+    assert block_fetches["count"] == 2
+    assert len(file_host_headers) == 2
+    for hdrs in file_host_headers:
+        assert "Authorization" not in hdrs
+        assert "Notion-Version" not in hdrs
+
+
+def test_notion_download_rejects_oversized_empty_and_non_pdf(notion_env, monkeypatch, tmp_path):
+    monkeypatch.setenv("SYNC_MAX_FILE_BYTES", "10")
+    responses = [
+        FakeStreamResponse(200, chunks=[b"%PDF-1234567890"]),  # oversized
+        FakeStreamResponse(200, chunks=[]),  # empty
+        FakeStreamResponse(200, chunks=[b"not a pdf"]),  # wrong header
+    ]
+
+    def fake_get(url, headers=None, params=None, timeout=None, stream=False, allow_redirects=True):
+        if url == f"{n.BLOCKS_URL}/blk-1":
+            return FakeResponse(200, {
+                "id": "blk-1",
+                "type": "pdf",
+                "pdf": {"type": "file", "file": {"url": "https://files.notion.example/test.pdf"}},
+            })
+        return responses.pop(0)
+
+    monkeypatch.setattr(n.requests, "get", fake_get)
+    provider = get_provider("notion")
+    dest = tmp_path / "bad.pdf"
+
+    for _ in range(3):
+        with pytest.raises(ProviderError):
+            provider.download_file("ntn_access_1", "blk-1", str(dest))
+        assert not dest.exists()
+
+
+def test_notion_download_rejects_http_url(notion_env, monkeypatch, tmp_path):
+    def fake_get(url, **kwargs):
+        return FakeResponse(200, {
+            "id": "blk-1",
+            "type": "pdf",
+            "pdf": {"type": "file", "file": {"url": "http://insecure.example/a.pdf"}},
+        })
+
+    monkeypatch.setattr(n.requests, "get", fake_get)
+    provider = get_provider("notion")
+    with pytest.raises(ProviderError):
+        provider.download_file("ntn_access_1", "blk-1", str(tmp_path / "x.pdf"))
+
+
+def test_notion_sync_unchanged_skipped_edited_updated_missing_kept(notion_app_env, monkeypatch, tmp_path):
+    from cloud_sync import sync_engine
+
+    api = FakeNotionAPI()
+    monkeypatch.setattr(n.requests, "post", api.post)
+    client = _client()
+    store = get_sync_store()
+
+    _connect_notion(client, owner="user-a")
+    conn = store.get_connection_by_provider("user-a", "notion")
+    source = store.create_source("user-a", conn["connection_id"], "notion", "page-1", "Handbook")
+
+    state = {"edited": "2026-12-01T10:00:00.000Z", "present": True}
+
+    def fake_get(url, headers=None, params=None, timeout=None, stream=False, allow_redirects=True):
+        if url == f"{n.PAGES_URL}/page-1":
+            return FakeResponse(200, {"id": "page-1", "properties": {"title": {"type": "title", "title": [{"plain_text": "Handbook"}]}}})
+        if url == f"{n.BLOCKS_URL}/page-1/children":
+            results = []
+            if state["present"]:
+                results.append({
+                    "id": "blk-sync-1",
+                    "type": "pdf",
+                    "last_edited_time": state["edited"],
+                    "pdf": {
+                        "type": "file",
+                        "file": {"url": "https://files.notion.example/doc.pdf"},
+                        "caption": [{"plain_text": "Handbook PDF"}],
+                    },
+                })
+            return FakeResponse(200, {"results": results, "has_more": False})
+        if url == f"{n.BLOCKS_URL}/blk-sync-1":
+            return FakeResponse(200, {
+                "id": "blk-sync-1",
+                "type": "pdf",
+                "last_edited_time": state["edited"],
+                "pdf": {"type": "file", "file": {"url": "https://files.notion.example/doc.pdf"}},
+            })
+        if url == "https://files.notion.example/doc.pdf":
+            return FakeStreamResponse(200, chunks=[b"%PDF-1.4\ncontent"])
+        raise AssertionError(f"Unexpected GET {url}")
+
+    monkeypatch.setattr(n.requests, "get", fake_get)
+    ingested = []
+
+    def fake_ingest(file_path, filename=None, owner_id=None):
+        doc_id = f"doc-{len(ingested) + 1}"
+        ingested.append((doc_id, filename, owner_id))
+        return doc_id
+
+    # First sync -> imported
+    run1 = sync_engine.run_source_sync(source["source_id"], "user-a", store=store, ingest_fn=fake_ingest)
+    assert run1["imported"] == 1
+    assert run1["skipped"] == 0
+
+    # Second sync unchanged -> skipped
+    run2 = sync_engine.run_source_sync(source["source_id"], "user-a", store=store, ingest_fn=fake_ingest)
+    assert run2["imported"] == 0
+    assert run2["skipped"] == 1
+
+    # Third sync edited block -> updated, no duplicate mapping
+    state["edited"] = "2026-12-05T10:00:00.000Z"
+    run3 = sync_engine.run_source_sync(source["source_id"], "user-a", store=store, ingest_fn=fake_ingest)
+    assert run3["updated"] == 1
+    assert len(store.list_external_files(source["source_id"], "user-a")) == 1
+
+    # Fourth sync missing block -> does not delete document mapping
+    state["present"] = False
+    run4 = sync_engine.run_source_sync(source["source_id"], "user-a", store=store, ingest_fn=fake_ingest)
+    assert run4["discovered"] == 0
+    files = store.list_external_files(source["source_id"], "user-a")
+    assert len(files) == 1
+    assert files[0]["document_id"] == "doc-2"
+
