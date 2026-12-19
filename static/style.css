@@ -2294,6 +2294,10 @@ button:active:not(:disabled) {
     display: none;
 }
 
+#cloud-connect-btn[hidden] {
+    display: none;
+}
+
 .cloud-sync-section-head {
     display: flex;
     align-items: center;

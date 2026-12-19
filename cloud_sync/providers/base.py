@@ -49,11 +49,18 @@ class RemoteFile:
     modified_time: Optional[str] = None
     size: Optional[int] = None
     md5: Optional[str] = None
+    revision: Optional[str] = None
+    content_hash: Optional[str] = None
+    path: Optional[str] = None
 
     @property
     def version(self):
+        if self.revision:
+            return f"rev:{self.revision}"
         if self.md5:
             return f"md5:{self.md5}"
+        if self.content_hash:
+            return f"content_hash:{self.content_hash}"
         return f"modified:{self.modified_time or ''}:{self.size if self.size is not None else ''}"
 
 
@@ -95,10 +102,12 @@ class CloudProvider:
 
 
 def get_provider(name):
+    from cloud_sync.providers.dropbox import DropboxProvider
     from cloud_sync.providers.google_drive import GoogleDriveProvider
 
     providers = {
         GoogleDriveProvider.name: GoogleDriveProvider,
+        DropboxProvider.name: DropboxProvider,
     }
     provider_cls = providers.get(name)
     if provider_cls is None:
@@ -107,13 +116,15 @@ def get_provider(name):
 
 
 def list_providers():
+    from cloud_sync.providers.dropbox import DropboxProvider
     from cloud_sync.providers.google_drive import GoogleDriveProvider
 
     return [
         {
-            "name": GoogleDriveProvider.name,
-            "label": GoogleDriveProvider.label,
-            "configured": GoogleDriveProvider.is_configured(),
-            "missing_configuration": GoogleDriveProvider.missing_configuration(),
+            "name": provider.name,
+            "label": provider.label,
+            "configured": provider.is_configured(),
+            "missing_configuration": provider.missing_configuration(),
         }
+        for provider in (GoogleDriveProvider, DropboxProvider)
     ]
