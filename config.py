@@ -54,7 +54,10 @@ METRICS_ENABLED = os.getenv("METRICS_ENABLED", "true").strip().lower() == "true"
 METRICS_AUTH_TOKEN = os.getenv("METRICS_AUTH_TOKEN", "").strip()
 SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
 SENTRY_ENVIRONMENT = os.getenv("SENTRY_ENVIRONMENT", "").strip()
-SENTRY_TRACES_SAMPLE_RATE = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.0") or "0.0")
+try:
+    SENTRY_TRACES_SAMPLE_RATE = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.0") or "0.0")
+except ValueError:
+    SENTRY_TRACES_SAMPLE_RATE = 0.0
 OTEL_EXPORTER_OTLP_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
 OTEL_SERVICE_NAME = os.getenv("OTEL_SERVICE_NAME", "talktopdf").strip() or "talktopdf"
 

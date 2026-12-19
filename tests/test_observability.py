@@ -76,6 +76,18 @@ def test_init_sentry_optional_behavior(monkeypatch):
     assert kwargs["traces_sample_rate"] == 0.25
     assert kwargs["send_default_pii"] is False
 
+    # Malformed DSN / SDK init error must not crash the app
+    fake_sentry.init.side_effect = ValueError("bad dsn")
+    assert observability.init_sentry(dsn="not-a-valid-dsn") is False
+
+
+def test_metrics_registry_ignores_non_numeric_token_counts():
+    reg = observability.MetricsRegistry()
+    reg.record_gemini_tokens({"prompt_tokens": "bad", "output_tokens": None, "total_tokens": 42})
+    out = reg.render_prometheus()
+    assert 'gemini_tokens_total{type="total"} 42' in out
+    assert 'gemini_tokens_total{type="prompt"}' not in out
+
 
 def test_init_otel_noop_when_unconfigured():
     assert observability.init_otel(app, endpoint="") is False

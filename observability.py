@@ -57,7 +57,10 @@ class MetricsRegistry:
                 ("output_tokens", "output"),
                 ("total_tokens", "total"),
             ):
-                val = int(usage.get(field) or 0)
+                try:
+                    val = int(usage.get(field) or 0)
+                except (TypeError, ValueError):
+                    val = 0
                 if val > 0:
                     self._gemini_tokens[label] = self._gemini_tokens.get(label, 0) + val
 
@@ -135,13 +138,17 @@ def init_sentry(dsn: str | None = None, environment: str | None = None, traces_s
     else:
         rate = float(traces_sample_rate)
 
-    sentry_sdk.init(
-        dsn=resolved_dsn,
-        integrations=[FlaskIntegration()],
-        environment=env,
-        traces_sample_rate=max(0.0, min(1.0, rate)),
-        send_default_pii=False,
-    )
+    try:
+        sentry_sdk.init(
+            dsn=resolved_dsn,
+            integrations=[FlaskIntegration()],
+            environment=env,
+            traces_sample_rate=max(0.0, min(1.0, rate)),
+            send_default_pii=False,
+        )
+    except Exception:
+        logger.warning("Failed to initialize Sentry; continuing without Sentry monitoring.", exc_info=True)
+        return False
     logger.info("Sentry monitoring initialized (environment=%s)", env or "default")
     return True
 
@@ -166,9 +173,13 @@ def init_otel(app, endpoint: str | None = None, service_name: str | None = None)
         return False
 
     svc = (os.getenv("OTEL_SERVICE_NAME", "talktopdf") if service_name is None else service_name).strip() or "talktopdf"
-    provider = TracerProvider(resource=Resource.create({"service.name": svc}))
-    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=resolved_endpoint)))
-    trace.set_tracer_provider(provider)
-    FlaskInstrumentor().instrument_app(app)
+    try:
+        provider = TracerProvider(resource=Resource.create({"service.name": svc}))
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=resolved_endpoint)))
+        trace.set_tracer_provider(provider)
+        FlaskInstrumentor().instrument_app(app)
+    except Exception:
+        logger.warning("Failed to initialize OpenTelemetry; continuing without tracing.", exc_info=True)
+        return False
     logger.info("OpenTelemetry tracing initialized (service=%s)", svc)
     return True
