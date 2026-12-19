@@ -186,15 +186,19 @@ const cloudSyncOpenBtn = $("cloud-sync-open-btn");
 const cloudSyncModal = $("cloud-sync-modal");
 const closeCloudSyncModal = $("close-cloud-sync-modal");
 const cloudSyncMessage = $("cloud-sync-message");
+const cloudSyncLede = $("cloud-sync-lede");
 const cloudProviderSelect = $("cloud-provider-select");
 const cloudConnectBtn = $("cloud-connect-btn");
 const cloudConfigHint = $("cloud-config-hint");
 const cloudConnectionsList = $("cloud-connections-list");
 const cloudFolderSection = $("cloud-folder-section");
+const cloudFolderHeading = $("cloud-folder-heading");
 const cloudConnectionSelect = $("cloud-connection-select");
+const cloudFolderSelectLabel = $("cloud-folder-select-label");
 const cloudFolderSelect = $("cloud-folder-select");
 const cloudAddFolderBtn = $("cloud-add-folder-btn");
 const cloudFolderEmpty = $("cloud-folder-empty");
+const cloudSyncedHeading = $("cloud-synced-heading");
 const cloudSourcesList = $("cloud-sources-list");
 const cloudRefreshBtn = $("cloud-refresh-btn");
 const toastContainer = $("toast-container");
@@ -309,7 +313,7 @@ function togglePopover(panel, trigger) {
 // Toasts, Confirm & Rename Dialogs
 // ============================================================================
 
-function showToast(message, { type = "info", actionLabel = null, onAction = null, duration = 4000 } = {}) {
+function showToast(message, { type = "info", actionLabel = null, onAction = null, duration = 2200 } = {}) {
     const toast = document.createElement("div");
     toast.classList.add("toast");
     toast.setAttribute("role", type === "error" ? "alert" : "status");
@@ -339,6 +343,9 @@ function showToast(message, { type = "info", actionLabel = null, onAction = null
 
     toast.addEventListener("mouseenter", () => clearTimeout(timer));
     toast.addEventListener("mouseleave", () => { timer = setTimeout(dismiss, duration); });
+    toast.addEventListener("click", (e) => {
+        if (!e.target.closest(".toast-action")) dismiss();
+    });
 
     toastContainer.appendChild(toast);
     timer = setTimeout(dismiss, duration);
@@ -1496,6 +1503,16 @@ function openChatOverflowMenu(conv, triggerBtn) {
         }, triggerBtn);
     });
 
+    const shareBtn = document.createElement("button");
+    shareBtn.type = "button";
+    shareBtn.classList.add("menu-item");
+    shareBtn.setAttribute("role", "menuitem");
+    shareBtn.textContent = "Share link";
+    shareBtn.addEventListener("click", () => {
+        closeLayer(menu);
+        openShareModal(conv, triggerBtn);
+    });
+
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.classList.add("menu-item", "menu-item-danger");
@@ -1508,6 +1525,7 @@ function openChatOverflowMenu(conv, triggerBtn) {
 
     menu.appendChild(pinBtn);
     menu.appendChild(renameBtn);
+    menu.appendChild(shareBtn);
     menu.appendChild(delBtn);
     document.body.appendChild(menu);
     openLayer(menu, { trigger: triggerBtn, isModal: false, onClose: () => menu.remove() });
@@ -2612,7 +2630,7 @@ clearChatBtn.addEventListener("click", () => {
 });
 
 // ============================================================================
-// Cloud Sync (Google Drive & Dropbox)
+// Cloud Sync (Google Drive, Dropbox & Notion)
 // ============================================================================
 
 const cloudSyncState = {
@@ -2642,7 +2660,41 @@ function cloudSyncProviderLabel(providerName) {
     if (provider?.label) return provider.label;
     if (providerName === "google_drive") return "Google Drive";
     if (providerName === "dropbox") return "Dropbox";
+    if (providerName === "notion") return "Notion";
     return "Cloud storage";
+}
+
+function cloudSyncItemLabels(providerName, fallbackName = providerName) {
+    const provider = cloudSyncProvider(providerName);
+    const isNotion = fallbackName === "notion";
+    return {
+        plural: provider?.item_label || (isNotion ? "pages" : "folders"),
+        singular: provider?.item_label_singular || (isNotion ? "page" : "folder"),
+    };
+}
+
+function cloudSyncCurrentProviderName() {
+    const active = cloudSyncState.connections.find(
+        (item) => item.connection_id === cloudSyncState.activeConnectionId
+    );
+    return active?.provider || cloudSyncState.selectedProvider || null;
+}
+
+function cloudSyncHelpText(providerName, plural, singular) {
+    const provider = cloudSyncProvider(providerName);
+    if (provider?.help_text) return provider.help_text;
+    const label = cloudSyncProviderLabel(providerName);
+    return `Import PDFs from a ${label} ${singular}. Sync only reads PDFs you select; it never edits or deletes cloud files.`;
+}
+
+function updateCloudSyncCopy(providerName = cloudSyncCurrentProviderName()) {
+    const labels = cloudSyncItemLabels(providerName);
+    const label = cloudSyncProviderLabel(providerName);
+    cloudSyncLede.textContent = cloudSyncHelpText(providerName, labels.plural, labels.singular);
+    cloudFolderHeading.textContent = `Sync a ${labels.singular}`;
+    cloudFolderSelectLabel.textContent = `${label} ${labels.singular}`;
+    cloudAddFolderBtn.textContent = `Add ${labels.singular}`;
+    cloudSyncedHeading.textContent = `Synced ${labels.plural}`;
 }
 
 function populateCloudSyncProviderSelect() {
@@ -2792,8 +2844,9 @@ function renderCloudSyncConnections() {
         const removeBtn = cloudSyncEl("button", "text-link-btn is-danger", "Disconnect");
         removeBtn.type = "button";
         removeBtn.addEventListener("click", () => {
+            const { plural } = cloudSyncItemLabels(connection.provider);
             openConfirm(
-                `Disconnect this ${providerLabel} account? Stored access is revoked and synced folders are removed from Cloud Sync. Imported documents stay in your library.`,
+                `Disconnect this ${providerLabel} account? Stored access is revoked and synced ${plural} are removed from Cloud Sync. Imported documents stay in your library.`,
                 async () => {
                     try {
                         removeBtn.disabled = true;
@@ -2818,8 +2871,10 @@ function renderCloudSyncConnections() {
 function renderCloudSyncSources() {
     cloudSourcesList.replaceChildren();
     if (!cloudSyncState.sources.length) {
+        const { plural, singular } = cloudSyncItemLabels(cloudSyncCurrentProviderName());
         cloudSourcesList.appendChild(cloudSyncEl(
-            "p", "cloud-sync-empty", "No folders are synced yet. Connect a cloud account and add a folder."
+            "p", "cloud-sync-empty",
+            `No ${plural} are synced yet. Connect a cloud account and add a ${singular}.`
         ));
         return;
     }
@@ -2891,7 +2946,10 @@ function renderCloudSyncSources() {
                             method: "DELETE",
                         });
                         await loadCloudSync();
-                        setCloudSyncMessage("Folder removed from Cloud Sync.");
+                        const { singular } = cloudSyncItemLabels(source.provider);
+                        setCloudSyncMessage(
+                            `${singular.charAt(0).toUpperCase()}${singular.slice(1)} removed from Cloud Sync.`
+                        );
                     } catch (error) {
                         setCloudSyncMessage(error.message, true);
                     }
@@ -2914,18 +2972,21 @@ async function loadCloudSyncFolders(connectionId, isCurrent = () => true) {
     const connection = cloudSyncState.connections.find(
         (item) => item.connection_id === connectionId
     );
+    const providerName = connection?.provider || cloudSyncState.selectedProvider;
     const providerLabel = connection
         ? cloudSyncProviderLabel(connection.provider)
         : "cloud storage";
+    const { plural, singular } = cloudSyncItemLabels(providerName);
+    updateCloudSyncCopy(providerName);
     try {
         const data = await cloudSyncFetch(`/sync/connections/${encodeURIComponent(connectionId)}/folders`);
         if (!isCurrent()) return;
         const folders = Array.isArray(data.folders) ? data.folders : [];
-        cloudFolderEmpty.textContent = `No folders were found in this ${providerLabel} account.`;
+        cloudFolderEmpty.textContent = `No ${plural} were found in this ${providerLabel} account.`;
         folders.forEach((folder) => {
             const option = document.createElement("option");
             option.value = folder.id;
-            option.textContent = folder.name || "Untitled folder";
+            option.textContent = folder.name || `Untitled ${singular}`;
             cloudFolderSelect.appendChild(option);
         });
         cloudFolderEmpty.hidden = folders.length > 0;
@@ -2956,18 +3017,20 @@ async function loadCloudSync() {
         if (!isCurrent()) return false;
         populateCloudSyncProviderSelect();
         renderCloudSyncConnections();
-        renderCloudSyncSources();
         renderCloudSyncConnectionSelect();
         updateCloudSyncProviderControls();
+        updateCloudSyncCopy();
+        renderCloudSyncSources();
         setCloudSyncMessage(error.message, true);
         return false;
     }
 
     populateCloudSyncProviderSelect();
     renderCloudSyncConnections();
-    renderCloudSyncSources();
     renderCloudSyncConnectionSelect();
     updateCloudSyncProviderControls();
+    updateCloudSyncCopy();
+    renderCloudSyncSources();
     await loadCloudSyncFolders(cloudSyncState.activeConnectionId, isCurrent);
     return isCurrent();
 }
@@ -2985,6 +3048,7 @@ cloudRefreshBtn.addEventListener("click", () => loadCloudSync());
 cloudProviderSelect.addEventListener("change", () => {
     cloudSyncState.selectedProvider = cloudProviderSelect.value || null;
     updateCloudSyncProviderControls();
+    updateCloudSyncCopy(cloudSyncState.selectedProvider);
 });
 
 cloudConnectionSelect.addEventListener("change", async () => {
@@ -3026,8 +3090,13 @@ cloudAddFolderBtn.addEventListener("click", async () => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ folder_id: folderId }),
         });
+        const connection = cloudSyncState.connections.find(
+            (item) => item.connection_id === connectionId
+        );
+        const { singular } = cloudSyncItemLabels(connection?.provider);
+        const title = `${singular.charAt(0).toUpperCase()}${singular.slice(1)}`;
         await loadCloudSync();
-        setCloudSyncMessage("Folder added. Use Sync now to import its PDFs.");
+        setCloudSyncMessage(`${title} added. Use Sync now to import its PDFs.`);
     } catch (error) {
         setCloudSyncMessage(error.message, true);
         cloudAddFolderBtn.disabled = false;
@@ -3049,7 +3118,8 @@ function handleCloudSyncRedirect() {
         if (!loaded) return;
         if (sync === "connected") {
             const label = cloudSyncProviderLabel(provider);
-            setCloudSyncMessage(`${label} connected. Choose a folder to start syncing.`);
+            const { singular } = cloudSyncItemLabels(provider);
+            setCloudSyncMessage(`${label} connected. Choose a ${singular} to start syncing.`);
         } else {
             setCloudSyncMessage(CLOUD_SYNC_ERROR_REASONS[reason] || "Cloud storage connection failed.", true);
         }
@@ -3222,6 +3292,432 @@ if (apiKeyPreviewWidgetBtn) {
         closeLayer(apiKeysModal);
         showToast("Widget loaded at bottom-right!");
     });
+}
+
+// ============================================================================
+// Team Workspaces & Shareable Citation Links UI (#36)
+// ============================================================================
+
+const workspacesBtn = $("workspaces-btn");
+const workspacesModal = $("workspaces-modal");
+const closeWorkspacesModalBtn = $("close-workspaces-modal");
+const wsCreateForm = $("ws-create-form");
+const wsNameInput = $("ws-name-input");
+const wsListEl = $("ws-list");
+const wsDetailEl = $("ws-detail");
+
+const shareModal = $("share-modal");
+const closeShareModalBtn = $("close-share-modal");
+const shareTtlSelect = $("share-ttl-select");
+const shareCreateBtn = $("share-create-btn");
+const shareResultWrap = $("share-result-wrap");
+const shareUrlInput = $("share-url-input");
+const shareOpenLink = $("share-open-link");
+const shareCopyBtn = $("share-copy-btn");
+const shareRevokeBtn = $("share-revoke-btn");
+
+let activeWorkspaceId = null;
+let sharingConvId = null;
+
+async function refreshWorkspaceList(selectId = null) {
+    if (!wsListEl) return;
+    try {
+        const res = await fetch("/workspaces");
+        const data = await res.json();
+        const items = data.workspaces || [];
+        wsListEl.innerHTML = "";
+        if (!items.length) {
+            wsListEl.innerHTML = '<p class="ws-empty">No workspaces yet.</p>';
+            wsDetailEl.innerHTML = '<p class="ws-empty">Create a workspace to collaborate with your team.</p>';
+            return;
+        }
+        if (selectId) activeWorkspaceId = selectId;
+        if (!activeWorkspaceId || !items.some((w) => w.id === activeWorkspaceId)) {
+            activeWorkspaceId = items[0].id;
+        }
+        items.forEach((ws) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `ws-item${ws.id === activeWorkspaceId ? " active" : ""}`;
+            const nameSpan = document.createElement("span");
+            nameSpan.textContent = ws.name;
+            const rolePill = document.createElement("span");
+            rolePill.className = "ws-role-pill";
+            rolePill.textContent = ws.role;
+            btn.appendChild(nameSpan);
+            btn.appendChild(rolePill);
+            btn.addEventListener("click", () => {
+                activeWorkspaceId = ws.id;
+                refreshWorkspaceList(ws.id);
+            });
+            wsListEl.appendChild(btn);
+        });
+        await loadWorkspaceDetail(activeWorkspaceId);
+    } catch {
+        showToast("Failed to load workspaces.", { type: "error" });
+    }
+}
+
+async function loadWorkspaceDetail(wsId) {
+    if (!wsDetailEl || !wsId) return;
+    try {
+        const res = await fetch(`/workspaces/${encodeURIComponent(wsId)}`);
+        const data = await res.json();
+        if (!res.ok) {
+            wsDetailEl.innerHTML = `<p class="ws-empty">${escapeHtml(data.error || "Unable to load workspace.")}</p>`;
+            return;
+        }
+        const ws = data.workspace;
+        const canEdit = ws.role === "owner" || ws.role === "editor";
+        const isOwner = ws.role === "owner";
+
+        wsDetailEl.innerHTML = "";
+        const head = document.createElement("div");
+        head.className = "ws-detail-head";
+        const h = document.createElement("strong");
+        h.textContent = `${ws.name} (${ws.role})`;
+        head.appendChild(h);
+        if (isOwner) {
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "secondary-button ws-danger-btn";
+            delBtn.textContent = "Delete";
+            delBtn.addEventListener("click", async () => {
+                const r = await fetch(`/workspaces/${encodeURIComponent(wsId)}`, { method: "DELETE" });
+                if (r.ok) {
+                    activeWorkspaceId = null;
+                    showToast("Workspace deleted.");
+                    await refreshWorkspaceList();
+                } else {
+                    const err = await r.json().catch(() => ({}));
+                    showToast(err.error || "Delete failed.", { type: "error" });
+                }
+            });
+            head.appendChild(delBtn);
+        }
+        wsDetailEl.appendChild(head);
+
+        const memSec = document.createElement("div");
+        memSec.className = "ws-section";
+        memSec.innerHTML = "<h4>Members</h4>";
+        (data.members || []).forEach((m) => {
+            const row = document.createElement("div");
+            row.className = "ws-row";
+            const label = document.createElement("span");
+            label.textContent = `${m.username}${m.email ? ` (${m.email})` : ""}`;
+            row.appendChild(label);
+            const right = document.createElement("div");
+            right.className = "ws-row-actions";
+            const pill = document.createElement("span");
+            pill.className = "ws-role-pill";
+            pill.textContent = m.role;
+            right.appendChild(pill);
+            if (isOwner) {
+                const rm = document.createElement("button");
+                rm.type = "button";
+                rm.className = "icon-close-btn";
+                rm.title = "Remove member";
+                rm.textContent = "×";
+                rm.addEventListener("click", async () => {
+                    const r = await fetch(`/workspaces/${encodeURIComponent(wsId)}/members/${encodeURIComponent(m.user_id)}`, { method: "DELETE" });
+                    const j = await r.json().catch(() => ({}));
+                    if (!r.ok) showToast(j.error || "Could not remove member.", { type: "error" });
+                    else await loadWorkspaceDetail(wsId);
+                });
+                right.appendChild(rm);
+            }
+            row.appendChild(right);
+            memSec.appendChild(row);
+        });
+        if (isOwner) {
+            const addForm = document.createElement("form");
+            addForm.className = "ws-inline-form";
+            addForm.innerHTML = `
+                <input type="text" class="rename-input" placeholder="Username or email" required>
+                <select class="ws-role-select" aria-label="Member role">
+                    <option value="viewer">Viewer</option>
+                    <option value="editor">Editor</option>
+                    <option value="owner">Owner</option>
+                </select>
+                <button type="submit" class="primary-button">Add</button>
+            `;
+            addForm.addEventListener("submit", async (e) => {
+                e.preventDefault();
+                const ident = addForm.querySelector("input").value.trim();
+                const role = addForm.querySelector("select").value;
+                const payload = ident.includes("@") ? { email: ident, role } : { username: ident, role };
+                const r = await fetch(`/workspaces/${encodeURIComponent(wsId)}/members`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+                const j = await r.json().catch(() => ({}));
+                if (!r.ok) showToast(j.error || "Could not add member.", { type: "error" });
+                else {
+                    showToast("Member updated.");
+                    await loadWorkspaceDetail(wsId);
+                }
+            });
+            memSec.appendChild(addForm);
+        }
+        wsDetailEl.appendChild(memSec);
+
+        const docSec = document.createElement("div");
+        docSec.className = "ws-section";
+        docSec.innerHTML = "<h4>Shared Documents</h4>";
+        const docs = data.documents || [];
+        if (!docs.length) docSec.innerHTML += '<p class="ws-empty">No documents shared yet.</p>';
+        docs.forEach((d) => {
+            const row = document.createElement("div");
+            row.className = "ws-row";
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "text-link-btn";
+            openBtn.textContent = `${d.filename || d.document_id}${d.page_count ? ` (${d.page_count}p)` : ""}`;
+            openBtn.addEventListener("click", () => openWorkspaceDocPreview(wsId, d, openBtn));
+            row.appendChild(openBtn);
+            if (canEdit) {
+                const rm = document.createElement("button");
+                rm.type = "button";
+                rm.className = "icon-close-btn";
+                rm.textContent = "×";
+                rm.addEventListener("click", async () => {
+                    await fetch(`/workspaces/${encodeURIComponent(wsId)}/documents/${encodeURIComponent(d.document_id)}`, { method: "DELETE" });
+                    await loadWorkspaceDetail(wsId);
+                });
+                row.appendChild(rm);
+            }
+            docSec.appendChild(row);
+        });
+        if (canEdit && selectedDocumentIds.size > 0) {
+            const shareDocBtn = document.createElement("button");
+            shareDocBtn.type = "button";
+            shareDocBtn.className = "secondary-button";
+            shareDocBtn.textContent = "Share selected PDF";
+            shareDocBtn.addEventListener("click", async () => {
+                const docId = [...selectedDocumentIds][0];
+                const r = await fetch(`/workspaces/${encodeURIComponent(wsId)}/documents`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ document_id: docId }),
+                });
+                const j = await r.json().catch(() => ({}));
+                if (!r.ok) showToast(j.error || "Could not share document.", { type: "error" });
+                else {
+                    showToast("PDF shared to workspace.");
+                    await loadWorkspaceDetail(wsId);
+                }
+            });
+            docSec.appendChild(shareDocBtn);
+        }
+        wsDetailEl.appendChild(docSec);
+
+        const convSec = document.createElement("div");
+        convSec.className = "ws-section";
+        convSec.innerHTML = "<h4>Shared Chats</h4>";
+        const convs = data.conversations || [];
+        if (!convs.length) convSec.innerHTML += '<p class="ws-empty">No chats shared yet.</p>';
+        convs.forEach((c) => {
+            const row = document.createElement("div");
+            row.className = "ws-row";
+            const label = document.createElement("span");
+            label.textContent = c.title || "Untitled chat";
+            row.appendChild(label);
+            if (canEdit) {
+                const rm = document.createElement("button");
+                rm.type = "button";
+                rm.className = "icon-close-btn";
+                rm.textContent = "×";
+                rm.addEventListener("click", async () => {
+                    await fetch(`/workspaces/${encodeURIComponent(wsId)}/conversations/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+                    await loadWorkspaceDetail(wsId);
+                });
+                row.appendChild(rm);
+            }
+            convSec.appendChild(row);
+        });
+        if (canEdit && activeConversationId) {
+            const shareChatBtn = document.createElement("button");
+            shareChatBtn.type = "button";
+            shareChatBtn.className = "secondary-button";
+            shareChatBtn.textContent = "Share current chat";
+            shareChatBtn.addEventListener("click", async () => {
+                const r = await fetch(`/workspaces/${encodeURIComponent(wsId)}/conversations`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ conversation_id: activeConversationId }),
+                });
+                const j = await r.json().catch(() => ({}));
+                if (!r.ok) showToast(j.error || "Could not share chat.", { type: "error" });
+                else {
+                    showToast("Chat shared to workspace.");
+                    await loadWorkspaceDetail(wsId);
+                }
+            });
+            convSec.appendChild(shareChatBtn);
+        }
+        wsDetailEl.appendChild(convSec);
+    } catch {
+        wsDetailEl.innerHTML = '<p class="ws-empty">Error loading workspace details.</p>';
+    }
+}
+
+if (workspacesBtn && workspacesModal) {
+    workspacesBtn.addEventListener("click", async () => {
+        workspacesModal.hidden = false;
+        openLayer(workspacesModal, { trigger: workspacesBtn, isModal: true, onClose: () => { workspacesModal.hidden = true; } });
+        await refreshWorkspaceList();
+    });
+}
+if (closeWorkspacesModalBtn && workspacesModal) {
+    closeWorkspacesModalBtn.addEventListener("click", () => closeLayer(workspacesModal));
+    workspacesModal.addEventListener("click", (e) => { if (e.target === workspacesModal) closeLayer(workspacesModal); });
+}
+if (wsCreateForm) {
+    wsCreateForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const name = wsNameInput.value.trim();
+        if (!name) return;
+        const r = await fetch("/workspaces", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) {
+            showToast(j.error || "Could not create workspace.", { type: "error" });
+            return;
+        }
+        wsNameInput.value = "";
+        showToast("Workspace created.");
+        await refreshWorkspaceList(j.workspace.id);
+    });
+}
+
+function openShareModal(conv, triggerBtn = null) {
+    if (!shareModal || !conv) return;
+    sharingConvId = conv.id;
+    shareResultWrap.hidden = true;
+    shareUrlInput.value = "";
+    shareModal.hidden = false;
+    openLayer(shareModal, { trigger: triggerBtn, isModal: true, onClose: () => { shareModal.hidden = true; } });
+}
+if (closeShareModalBtn && shareModal) {
+    closeShareModalBtn.addEventListener("click", () => closeLayer(shareModal));
+    shareModal.addEventListener("click", (e) => { if (e.target === shareModal) closeLayer(shareModal); });
+}
+if (shareCreateBtn) {
+    shareCreateBtn.addEventListener("click", async () => {
+        if (!sharingConvId) return;
+        const rawTtl = shareTtlSelect.value;
+        const body = rawTtl ? { ttl_seconds: Number(rawTtl) } : {};
+        const r = await fetch(`/conversations/${encodeURIComponent(sharingConvId)}/share`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) {
+            showToast(j.error || "Could not create share link.", { type: "error" });
+            return;
+        }
+        shareUrlInput.value = j.url;
+        shareOpenLink.href = j.url;
+        shareResultWrap.hidden = false;
+        showToast("Share link created.");
+    });
+}
+if (shareCopyBtn) {
+    shareCopyBtn.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(shareUrlInput.value);
+            showToast("Link copied to clipboard.");
+        } catch {
+            shareUrlInput.select();
+            document.execCommand("copy");
+            showToast("Link copied.");
+        }
+    });
+}
+if (shareRevokeBtn) {
+    shareRevokeBtn.addEventListener("click", async () => {
+        if (!sharingConvId) return;
+        const r = await fetch(`/conversations/${encodeURIComponent(sharingConvId)}/share`, { method: "DELETE" });
+        if (r.ok) {
+            shareResultWrap.hidden = true;
+            shareUrlInput.value = "";
+            showToast("All share links revoked.");
+        } else {
+            showToast("Could not revoke links.", { type: "error" });
+        }
+    });
+}
+
+const wsPreviewModal = $("ws-preview-modal");
+const wsPreviewTitle = $("ws-preview-title");
+const wsPreviewPrev = $("ws-preview-prev");
+const wsPreviewNext = $("ws-preview-next");
+const wsPreviewPageLabel = $("ws-preview-page-label");
+const wsPreviewStatus = $("ws-preview-status");
+const wsPreviewImg = $("ws-preview-img");
+const closeWsPreviewModalBtn = $("close-ws-preview-modal");
+
+let wsPreviewState = { wsId: null, docId: null, page: 1, totalPages: 1 };
+
+function renderWorkspacePreviewPage() {
+    if (!wsPreviewModal || !wsPreviewState.wsId || !wsPreviewState.docId) return;
+    const { wsId, docId, page, totalPages } = wsPreviewState;
+    wsPreviewPageLabel.textContent = `Page ${page} of ${totalPages}`;
+    wsPreviewPrev.disabled = page <= 1;
+    wsPreviewNext.disabled = page >= totalPages;
+    wsPreviewStatus.textContent = "Loading page...";
+    wsPreviewStatus.hidden = false;
+    wsPreviewImg.hidden = true;
+    wsPreviewImg.onload = () => {
+        wsPreviewStatus.hidden = true;
+        wsPreviewImg.hidden = false;
+    };
+    wsPreviewImg.onerror = () => {
+        wsPreviewStatus.textContent = "Could not load this page preview.";
+        wsPreviewStatus.hidden = false;
+        wsPreviewImg.hidden = true;
+    };
+    wsPreviewImg.src = `/workspaces/${encodeURIComponent(wsId)}/documents/${encodeURIComponent(docId)}/page/${page}`;
+}
+
+function openWorkspaceDocPreview(wsId, doc, triggerEl = null) {
+    if (!wsPreviewModal) return;
+    wsPreviewState = {
+        wsId,
+        docId: doc.document_id,
+        page: 1,
+        totalPages: Math.max(1, Number(doc.page_count || 1)),
+    };
+    wsPreviewTitle.textContent = doc.filename || "Document Preview";
+    wsPreviewModal.hidden = false;
+    openLayer(wsPreviewModal, { trigger: triggerEl, isModal: true, onClose: () => { wsPreviewModal.hidden = true; } });
+    renderWorkspacePreviewPage();
+}
+
+if (wsPreviewPrev) {
+    wsPreviewPrev.addEventListener("click", () => {
+        if (wsPreviewState.page > 1) {
+            wsPreviewState.page -= 1;
+            renderWorkspacePreviewPage();
+        }
+    });
+}
+if (wsPreviewNext) {
+    wsPreviewNext.addEventListener("click", () => {
+        if (wsPreviewState.page < wsPreviewState.totalPages) {
+            wsPreviewState.page += 1;
+            renderWorkspacePreviewPage();
+        }
+    });
+}
+if (closeWsPreviewModalBtn && wsPreviewModal) {
+    closeWsPreviewModalBtn.addEventListener("click", () => closeLayer(wsPreviewModal));
+    wsPreviewModal.addEventListener("click", (e) => { if (e.target === wsPreviewModal) closeLayer(wsPreviewModal); });
 }
 
 // ============================================================================

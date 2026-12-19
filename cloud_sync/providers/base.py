@@ -33,6 +33,8 @@ class ProviderTokens:
     refresh_token: Optional[str]
     expires_at: object
     scopes: Optional[str] = None
+    account_label: Optional[str] = None
+    provider_account_id: Optional[str] = None
 
 
 @dataclass
@@ -67,6 +69,9 @@ class RemoteFile:
 class CloudProvider:
     name = ""
     label = ""
+    item_label = "folders"
+    item_label_singular = "folder"
+    help_text = ""
 
     @classmethod
     def is_configured(cls):
@@ -104,10 +109,12 @@ class CloudProvider:
 def get_provider(name):
     from cloud_sync.providers.dropbox import DropboxProvider
     from cloud_sync.providers.google_drive import GoogleDriveProvider
+    from cloud_sync.providers.notion import NotionProvider
 
     providers = {
         GoogleDriveProvider.name: GoogleDriveProvider,
         DropboxProvider.name: DropboxProvider,
+        NotionProvider.name: NotionProvider,
     }
     provider_cls = providers.get(name)
     if provider_cls is None:
@@ -118,13 +125,21 @@ def get_provider(name):
 def list_providers():
     from cloud_sync.providers.dropbox import DropboxProvider
     from cloud_sync.providers.google_drive import GoogleDriveProvider
+    from cloud_sync.providers.notion import NotionProvider
 
-    return [
-        {
+    providers = []
+    for provider in (GoogleDriveProvider, DropboxProvider, NotionProvider):
+        help_text = provider.help_text or (
+            f"Import PDFs from a {provider.label} {provider.item_label_singular}. "
+            "Sync only reads PDFs you select; it never edits or deletes cloud files."
+        )
+        providers.append({
             "name": provider.name,
             "label": provider.label,
             "configured": provider.is_configured(),
             "missing_configuration": provider.missing_configuration(),
-        }
-        for provider in (GoogleDriveProvider, DropboxProvider)
-    ]
+            "item_label": provider.item_label,
+            "item_label_singular": provider.item_label_singular,
+            "help_text": help_text,
+        })
+    return providers
