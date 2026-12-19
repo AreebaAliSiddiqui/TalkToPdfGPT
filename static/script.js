@@ -33,6 +33,7 @@ let renamedChats = safeJsonParse("talktopdf-chat-names", {});
 let currentPersona = "general";
 let currentStreamController = null;
 let activeUploadXhr = null;
+let activeUploadPoll = null;
 let pendingDeleteTimers = new Map();
 let chatSearchQuery = "";
 
@@ -1003,6 +1004,20 @@ cancelUploadBtn.addEventListener("click", () => {
         activeUploadXhr.abort();
         activeUploadXhr = null;
     }
+    if (activeUploadPoll) {
+        clearTimeout(activeUploadPoll.timer);
+        activeUploadPoll.cancelled = true;
+        activeUploadPoll = null;
+        uploadProgressWrap.hidden = true;
+        uploadProgressBar.classList.remove("indeterminate");
+        uploadButton.disabled = false;
+        uploadButton.querySelector(".btn-spinner").hidden = true;
+        uploadButton.querySelector(".btn-text").textContent = "Upload & Process PDF";
+        uploadStatus.hidden = false;
+        uploadStatus.className = "upload-status";
+        uploadStatus.textContent = "Upload continues in the background. Refresh the library to see the document when ready.";
+        showToast("Stopped tracking upload progress");
+    }
 });
 
 uploadForm.addEventListener("submit", (e) => {
@@ -1023,6 +1038,94 @@ uploadForm.addEventListener("submit", (e) => {
     setUploadStep("upload");
     uploadStatus.hidden = true;
 
+    const failUpload = (msg) => {
+        activeUploadXhr = null;
+        if (activeUploadPoll) {
+            clearTimeout(activeUploadPoll.timer);
+            activeUploadPoll.cancelled = true;
+            activeUploadPoll = null;
+        }
+        uploadProgressWrap.hidden = true;
+        uploadProgressBar.classList.remove("indeterminate");
+        uploadButton.disabled = false;
+        uploadButton.querySelector(".btn-spinner").hidden = true;
+        uploadButton.querySelector(".btn-text").textContent = "Retry Upload";
+        uploadStatus.hidden = false;
+        uploadStatus.className = "upload-status status-error";
+        uploadStatus.textContent = msg;
+    };
+
+    const completeUpload = async (documentId) => {
+        uploadProgressWrap.hidden = true;
+        uploadProgressBar.classList.remove("indeterminate");
+        uploadProgressBar.style.width = "100%";
+        setUploadStep("ready");
+        resetFileSelection();
+        uploadForm.hidden = true;
+        toggleUploadBtn.setAttribute("aria-expanded", "false");
+        if (documentId) {
+            selectedDocumentIds.add(documentId);
+            localStorage.setItem("talktopdf-selected-docs", JSON.stringify([...selectedDocumentIds]));
+        }
+        showToast("PDF indexed and selected");
+        await loadDocuments(documentId);
+        if (chatHistory.length === 0) renderEmptyChat();
+        questionInput.focus();
+    };
+
+    const applyJobProgress = (job) => {
+        const rawProgress = Number(job.progress);
+        const progress = Number.isFinite(rawProgress) ? Math.max(0, Math.min(100, rawProgress)) : 0;
+        uploadProgressLabel.textContent = job.message || "Processing PDF...";
+        if (job.status === "queued") {
+            uploadProgressBar.classList.add("indeterminate");
+            uploadProgressBar.style.width = "0%";
+            setUploadStep("upload");
+            return;
+        }
+        uploadProgressBar.classList.remove("indeterminate");
+        uploadProgressBar.style.width = `${Math.max(4, progress)}%`;
+        if (job.stage === "extracting" || job.stage === "chunking") {
+            setUploadStep("extract");
+        } else if (["embedding", "saving", "indexing", "ready"].includes(job.stage)) {
+            setUploadStep("index");
+        }
+        if (job.status === "completed") setUploadStep("ready");
+    };
+
+    const pollJob = async (jobId) => {
+        const pollState = activeUploadPoll;
+        if (!pollState || pollState.cancelled || pollState.jobId !== jobId) return;
+        try {
+            const resp = await fetch(`/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+            let job = {};
+            try { job = await resp.json(); } catch {}
+            if (!resp.ok) throw new Error(job.error || `Job status failed (${resp.status}).`);
+            if (!activeUploadPoll || activeUploadPoll.cancelled || activeUploadPoll.jobId !== jobId) return;
+            pollState.errors = 0;
+            applyJobProgress(job);
+            if (job.status === "completed") {
+                activeUploadPoll = null;
+                const documentId = job.document_id || job.result?.document_id;
+                await completeUpload(documentId);
+                return;
+            }
+            if (job.status === "failed") {
+                failUpload(job.error || "PDF processing failed.");
+                return;
+            }
+            pollState.timer = setTimeout(() => pollJob(jobId), 600);
+        } catch (err) {
+            if (!activeUploadPoll || activeUploadPoll.cancelled) return;
+            pollState.errors += 1;
+            if (pollState.errors >= 5) {
+                failUpload(err instanceof Error ? err.message : "Unable to check ingestion status.");
+                return;
+            }
+            pollState.timer = setTimeout(() => pollJob(jobId), 1500);
+        }
+    };
+
     const xhr = new XMLHttpRequest();
     activeUploadXhr = xhr;
     xhr.open("POST", "/upload");
@@ -1033,7 +1136,7 @@ uploadForm.addEventListener("submit", (e) => {
             uploadProgressBar.style.width = `${pct}%`;
             if (pct >= 100) {
                 uploadProgressBar.classList.add("indeterminate");
-                uploadProgressLabel.textContent = "Extracting text & OCR...";
+                uploadProgressLabel.textContent = "Queuing PDF for processing...";
                 setUploadStep("extract");
                 setTimeout(() => {
                     if (activeUploadXhr === xhr) {
@@ -1049,22 +1152,32 @@ uploadForm.addEventListener("submit", (e) => {
 
     xhr.onload = async () => {
         activeUploadXhr = null;
-        uploadProgressWrap.hidden = true;
-        uploadProgressBar.classList.remove("indeterminate");
 
         let result = {};
         try { result = JSON.parse(xhr.responseText || "{}"); } catch {}
 
         if (xhr.status < 200 || xhr.status >= 300) {
-            uploadButton.disabled = false;
-            uploadButton.querySelector(".btn-spinner").hidden = true;
-            uploadButton.querySelector(".btn-text").textContent = "Retry Upload";
-            uploadStatus.hidden = false;
-            uploadStatus.className = "upload-status status-error";
-            uploadStatus.textContent = result.error || `Upload failed (${xhr.status}).`;
+            failUpload(result.error || `Upload failed (${xhr.status}).`);
             return;
         }
 
+        if (xhr.status === 202 && result.job_id) {
+            uploadProgressBar.classList.add("indeterminate");
+            uploadProgressBar.style.width = "0%";
+            uploadProgressLabel.textContent = result.message || "Queued for processing...";
+            setUploadStep("upload");
+            activeUploadPoll = {
+                jobId: result.job_id,
+                timer: null,
+                cancelled: false,
+                errors: 0,
+            };
+            pollJob(result.job_id);
+            return;
+        }
+
+        uploadProgressWrap.hidden = true;
+        uploadProgressBar.classList.remove("indeterminate");
         setUploadStep("ready");
         resetFileSelection();
         uploadForm.hidden = true;
@@ -1084,18 +1197,6 @@ uploadForm.addEventListener("submit", (e) => {
         }
         if (chatHistory.length === 0) renderEmptyChat();
         questionInput.focus();
-    };
-
-    const failUpload = (msg) => {
-        activeUploadXhr = null;
-        uploadProgressWrap.hidden = true;
-        uploadProgressBar.classList.remove("indeterminate");
-        uploadButton.disabled = false;
-        uploadButton.querySelector(".btn-spinner").hidden = true;
-        uploadButton.querySelector(".btn-text").textContent = "Retry Upload";
-        uploadStatus.hidden = false;
-        uploadStatus.className = "upload-status status-error";
-        uploadStatus.textContent = msg;
     };
 
     xhr.onerror = () => failUpload("Network error while uploading PDF.");

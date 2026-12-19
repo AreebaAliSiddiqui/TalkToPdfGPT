@@ -52,6 +52,7 @@ from generation.generator import (
     rewrite_query_with_history,
 )
 from generation.usage import add_usage_listener
+from jobs import enqueue_ingest_job, get_job_status
 from pipeline.ingest import ingest_pdf
 from retrieval.retriever import retrieve, retrieve_per_document
 from security import (
@@ -104,7 +105,7 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF."
 
-_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents")
+_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/jobs")
 _RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream")
 _GENERATION_PATH_RE = re.compile(r"^/(ask|ask/stream|documents/[^/]+/(insights|quiz))$")
 
@@ -627,25 +628,36 @@ def upload_pdf():
     file.save(file_path)
 
     try:
-        document_id = ingest_pdf(file_path, filename=file.filename)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except RuntimeError as e:
-        return jsonify({"error": str(e)}), 503
+        job_id = enqueue_ingest_job(file_path, filename=file.filename, ingest_fn=ingest_pdf)
     except Exception:
-        logger.exception("Unexpected error during PDF ingestion")
-        return jsonify({
-            "error": "Something went wrong while processing the PDF."
-        }), 500
-    finally:
         if os.path.exists(file_path):
             os.remove(file_path)
+        logger.exception("Unexpected error while queuing PDF ingestion")
+        return jsonify({
+            "error": "Something went wrong while queuing the PDF."
+        }), 500
 
-    return jsonify({
-        "message": "PDF uploaded and ingested successfully",
-        "document_id": document_id,
+    status_url = f"/jobs/{job_id}"
+    response = jsonify({
+        "message": "PDF upload accepted for background processing",
+        "job_id": job_id,
+        "status": "queued",
+        "status_url": status_url,
         "filename": file.filename,
     })
+    response.status_code = 202
+    response.headers["Location"] = status_url
+    return response
+
+
+@app.route("/jobs/<job_id>", methods=["GET"])
+def get_ingest_job(job_id):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job_id):
+        return jsonify({"error": "Job not found"}), 404
+    job = get_job_status(job_id)
+    if job is None:
+        return jsonify({"error": "Job not found"}), 404
+    return jsonify(job)
 
 
 def _persist_turn(data, question, answer, sources=None, groundedness=None):

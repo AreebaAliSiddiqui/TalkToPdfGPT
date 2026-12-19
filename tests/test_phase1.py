@@ -1,5 +1,6 @@
 import io
 import os
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -53,8 +54,17 @@ def test_upload_success_cleans_up_temp_file():
             content_type="multipart/form-data",
         )
 
-    assert response.status_code == 200
-    assert response.get_json()["document_id"] == "doc-abc"
+    assert response.status_code == 202
+    job_id = response.get_json()["job_id"]
+    deadline = time.time() + 5
+    job = {}
+    while time.time() < deadline:
+        job = client.get(f"/jobs/{job_id}").get_json()
+        if job["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.02)
+    assert job["status"] == "completed"
+    assert job["document_id"] == "doc-abc"
     files_after = set(os.listdir(upload_folder))
     assert files_after == files_before
 
