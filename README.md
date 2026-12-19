@@ -374,9 +374,9 @@ Works with AWS S3, Supabase Storage, Cloudflare R2, Backblaze B2, MinIO, and Goo
 - **Prometheus Metrics (`GET /metrics`):** Enabled by default with zero external dependencies or API keys. Exports `http_requests_total`, `http_request_duration_seconds` histograms, and `gemini_tokens_total`. Set `METRICS_AUTH_TOKEN` to require a bearer token or `METRICS_ENABLED=false` to disable.
 - **Sentry & OpenTelemetry (optional):** Set `SENTRY_DSN` (with optional `sentry-sdk[flask]` installed) for error tracking, or `OTEL_EXPORTER_OTLP_ENDPOINT` (with optional OpenTelemetry packages installed) for distributed tracing. Both are safely skipped when unset or when optional SDKs are not installed.
 
-### Cloud Sync (Google Drive & Dropbox)
+### Cloud Sync (Google Drive, Dropbox & Notion)
 
-The **Cloud Sync** panel in the sidebar connects a Google Drive or Dropbox account with read-only OAuth access, lets you choose a folder, and imports its PDFs into the existing ingestion pipeline. Only PDF files directly inside the selected folder are processed; subfolders are not traversed. Dropbox folder listings include nested folders with their paths so they can be selected directly. Notion is not implemented.
+The **Cloud Sync** panel in the sidebar connects a Google Drive, Dropbox, or Notion account with read-only OAuth access, lets you choose a folder (or Notion page), and imports its PDFs into the existing ingestion pipeline. For Google Drive and Dropbox, only PDF files directly inside the selected folder are processed; subfolders are not traversed. Dropbox folder listings include nested folders with their paths so they can be selected directly. For Notion, the selected page and its nested/child pages are traversed for Notion-hosted PDFs.
 
 Google Cloud setup:
 
@@ -413,6 +413,35 @@ DATABASE_URL=postgresql://...
 ```
 
 The legacy names `DROPBOX_OAUTH_CLIENT_ID`, `DROPBOX_OAUTH_CLIENT_SECRET`, and `DROPBOX_OAUTH_REDIRECT_URI` are also accepted as fallbacks.
+
+Notion setup:
+
+1. In the Notion Integrations dashboard, create a **Public integration**.
+2. Under **Capabilities**, enable **Read content** only (do not enable insert or update capabilities).
+3. Under **OAuth Domain & URIs**, add this exact redirect URI:
+   `http://localhost:5000/sync/notion/callback` (replace with your deployed origin, including scheme, host, port, and path).
+4. Set the server environment variables:
+
+```env
+NOTION_CLIENT_ID=<Notion OAuth client ID>
+NOTION_CLIENT_SECRET=<Notion OAuth client secret>
+NOTION_REDIRECT_URI=http://localhost:5000/sync/notion/callback
+SYNC_TOKEN_ENCRYPTION_KEY=<Fernet key>
+DATABASE_URL=postgresql://...
+```
+
+5. Share the Notion pages you want to sync with the integration (in Notion: page **...** menu -> **Connections** -> add your integration).
+
+Notion limitations (phase one):
+
+- **Notion-hosted PDFs only**: only `pdf` blocks of type `file`, and `file` blocks of type `file` whose filename ends in `.pdf`, are imported.
+- **No external links**: external URL PDFs are excluded.
+- **No database file properties**: `child_database` blocks and database file properties are ignored.
+- **Search may lag**: Notion's Search API is incomplete and eventually consistent, so newly shared pages may take a moment to appear in the page picker.
+- **No content checksum**: blocks are versioned by `last_edited_time` (`modified:<timestamp>`). Replacing a file without changing its block's `last_edited_time` may not be detected.
+- **One workspace per user**: reconnecting the same workspace keeps synced pages; reconnecting a different workspace revokes the old connection and replaces its synced pages.
+- Signed file URLs are never stored and are re-fetched before every download without sending the Notion `Authorization` header to the file host.
+- Notion integration is currently verified with mocked HTTP tests only, not yet against the live Notion API.
 
 Generate a Fernet key once with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and keep it secret. If `SYNC_TOKEN_ENCRYPTION_KEY` is omitted, tokens are encrypted with a key derived from `FLASK_SECRET_KEY` and a warning is logged; set an explicit key in production and do not rotate it while connections exist (otherwise users must reconnect). OAuth access and refresh tokens are encrypted at rest and are never returned by the API or written to logs.
 

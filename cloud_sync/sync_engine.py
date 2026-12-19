@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import logging
 import os
+import re
 import tempfile
 import time
 import uuid
@@ -21,8 +22,16 @@ from cloud_sync.store import get_sync_store, utcnow
 logger = logging.getLogger(__name__)
 
 
+_BEARER_TOKEN_RE = re.compile(r"(Bearer\s+)\S+", re.IGNORECASE)
+_NOTION_TOKEN_RE = re.compile(r"\b(?:ntn|secret)_[A-Za-z0-9_-]{8,}\b")
+_SIGNED_URL_RE = re.compile(r"(https?://[^\s?]+)\?[^\s\"'>]+", re.IGNORECASE)
+
+
 def _safe_error(message, fallback="Cloud sync failed."):
     text = " ".join(str(message or "").split())
+    text = _BEARER_TOKEN_RE.sub(r"\1[redacted]", text)
+    text = _NOTION_TOKEN_RE.sub("[redacted]", text)
+    text = _SIGNED_URL_RE.sub(r"\1?[redacted]", text)
     return text[:500] if text else fallback
 
 
@@ -43,7 +52,9 @@ def _download_with_refresh(provider, connection, file_id, destination):
     try:
         return provider.download_file(token, file_id, destination)
     except ProviderAuthError:
-        refreshed = get_valid_access_token(connection, force_refresh=True)
+        refreshed = get_valid_access_token(
+            connection, force_refresh=True, failed_access_token=token
+        )
         return provider.download_file(refreshed, file_id, destination)
 
 
@@ -52,7 +63,9 @@ def _list_with_refresh(provider, connection, folder_id):
     try:
         return provider.list_pdf_files(token, folder_id)
     except ProviderAuthError:
-        refreshed = get_valid_access_token(connection, force_refresh=True)
+        refreshed = get_valid_access_token(
+            connection, force_refresh=True, failed_access_token=token
+        )
         return provider.list_pdf_files(refreshed, folder_id)
 
 

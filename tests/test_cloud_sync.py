@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import threading
+import time
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
@@ -319,6 +321,167 @@ def test_revoked_refresh_marks_connection_needs_reauth(provider):
     again = client.get(f"/sync/connections/{connection['connection_id']}/folders")
     assert again.status_code == 409
     assert len(provider.refresh_calls) == 1
+
+
+def test_unknown_expiry_token_is_reused_until_auth_failure_then_refreshed(provider):
+    client = _client()
+    _connect(client, provider)
+    store = get_sync_store()
+    connection = store.list_connections("local")[0]
+    store.update_connection_tokens(
+        connection["connection_id"],
+        encrypt_token("opaque-access"),
+        connection["refresh_token_encrypted"],
+        None,
+    )
+    connection = store.get_connection(connection["connection_id"], "local")
+    assert sync_service.get_valid_access_token(connection) == "opaque-access"
+    assert provider.refresh_calls == []
+
+    calls = []
+    def list_folders(access_token):
+        calls.append(access_token)
+        if access_token == "opaque-access":
+            raise ProviderAuthError("Access token was rejected.")
+        return list(provider.folders)
+    provider.list_folders = list_folders
+
+    response = client.get(f"/sync/connections/{connection['connection_id']}/folders")
+    assert response.status_code == 200
+    assert [folder["id"] for folder in response.get_json()["folders"]] == ["folder-1", "folder-2"]
+    assert calls == ["opaque-access", "refreshed-access-1"]
+    assert provider.refresh_calls == ["refresh-token-1"]
+    updated = store.get_connection(connection["connection_id"], "local")
+    assert decrypt_token(updated["access_token_encrypted"]) == "refreshed-access-1"
+    assert decrypt_token(updated["refresh_token_encrypted"]) == "refresh-token-1"
+
+
+def test_add_source_refreshes_once_after_auth_failure(provider):
+    client = _client()
+    _connect(client, provider)
+    store = get_sync_store()
+    connection = store.list_connections("local")[0]
+    store.update_connection_tokens(
+        connection["connection_id"],
+        encrypt_token("opaque-access"),
+        connection["refresh_token_encrypted"],
+        None,
+    )
+
+    calls = []
+    def list_folders(access_token):
+        calls.append(access_token)
+        if access_token == "opaque-access":
+            raise ProviderAuthError("Access token was rejected.")
+        return list(provider.folders)
+    provider.list_folders = list_folders
+
+    response = client.post(
+        f"/sync/connections/{connection['connection_id']}/sources",
+        json={"folder_id": "folder-2"},
+    )
+    assert response.status_code == 201
+    assert response.get_json()["source"]["name"] == "Invoices"
+    assert calls == ["opaque-access", "refreshed-access-1"]
+    assert provider.refresh_calls == ["refresh-token-1"]
+    updated = store.get_connection(connection["connection_id"], "local")
+    assert decrypt_token(updated["access_token_encrypted"]) == "refreshed-access-1"
+
+
+def test_second_auth_failure_after_refresh_marks_needs_reauth(provider):
+    client = _client()
+    _connect(client, provider)
+    store = get_sync_store()
+    connection = store.list_connections("local")[0]
+    store.update_connection_tokens(
+        connection["connection_id"],
+        encrypt_token("opaque-access"),
+        connection["refresh_token_encrypted"],
+        None,
+    )
+
+    calls = []
+    def list_folders(access_token):
+        calls.append(access_token)
+        raise ProviderAuthError("Access token is still rejected.")
+    provider.list_folders = list_folders
+
+    response = client.get(f"/sync/connections/{connection['connection_id']}/folders")
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "reconnect_required"
+    assert calls == ["opaque-access", "refreshed-access-1"]
+    assert provider.refresh_calls == ["refresh-token-1"]
+    assert store.get_connection(connection["connection_id"], "local")["status"] == "needs_reauth"
+
+    again = client.get(f"/sync/connections/{connection['connection_id']}/folders")
+    assert again.status_code == 409
+    assert calls == ["opaque-access", "refreshed-access-1"]
+    assert provider.refresh_calls == ["refresh-token-1"]
+
+
+def test_concurrent_refreshes_rotate_tokens_once(provider):
+    client = _client()
+    _connect(client, provider)
+    store = get_sync_store()
+    connection = store.list_connections("local")[0]
+    store.update_connection_tokens(
+        connection["connection_id"],
+        encrypt_token("opaque-access"),
+        connection["refresh_token_encrypted"],
+        None,
+    )
+    connection = store.get_connection(connection["connection_id"], "local")
+
+    calls = []
+    refresh_started = threading.Event()
+    release_refresh = threading.Event()
+    def refresh_access_token(refresh_token):
+        calls.append(refresh_token)
+        if len(calls) == 1:
+            refresh_started.set()
+            release_refresh.wait(timeout=2)
+            return ProviderTokens(
+                access_token="winner-access",
+                refresh_token="winner-refresh",
+                expires_at=utcnow() + timedelta(hours=1),
+                scopes="drive.readonly",
+            )
+        return ProviderTokens(
+            access_token="loser-access",
+            refresh_token="loser-refresh",
+            expires_at=utcnow() + timedelta(hours=1),
+            scopes="drive.readonly",
+        )
+    provider.refresh_access_token = refresh_access_token
+
+    results = []
+    errors = []
+    def worker():
+        try:
+            results.append(
+                sync_service.get_valid_access_token(connection, force_refresh=True)
+            )
+        except Exception as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=worker)
+    first.start()
+    assert refresh_started.wait(timeout=2)
+    second = threading.Thread(target=worker)
+    second.start()
+    time.sleep(0.1)
+    release_refresh.set()
+    first.join(timeout=2)
+    second.join(timeout=2)
+
+    assert not errors
+    assert not first.is_alive() and not second.is_alive()
+    assert results == ["winner-access", "winner-access"]
+    assert calls == ["refresh-token-1"]
+    updated = store.get_connection(connection["connection_id"], "local")
+    assert decrypt_token(updated["access_token_encrypted"]) == "winner-access"
+    assert decrypt_token(updated["refresh_token_encrypted"]) == "winner-refresh"
+    assert updated["status"] == "connected"
 
 
 def test_owner_isolation_for_connections_sources_and_actions(provider, monkeypatch):

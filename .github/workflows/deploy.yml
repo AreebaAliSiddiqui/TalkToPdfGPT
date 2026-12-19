@@ -1,0 +1,94 @@
+name: Deploy TalkToPdfGPT to VPS
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-vps
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'AreebaAliSiddiqui/TalkToPdfGPT'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate deploy secrets
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_USER" ] || [ -z "$VPS_SSH_KEY" ]; then
+            echo "::error::Missing VPS_HOST, VPS_USER, or VPS_SSH_KEY repository secret."
+            exit 1
+          fi
+
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -euo pipefail
+
+            cd /root/talktopdfgpt/app
+            git fetch origin main
+            git reset --hard origin/main
+
+            if docker image inspect talktopdfgpt:latest >/dev/null 2>&1; then
+              docker tag talktopdfgpt:latest talktopdfgpt:prev
+            fi
+
+            docker build -t talktopdfgpt:latest .
+
+            mkdir -p /root/talktopdfgpt/data/pdfs
+            chown -R 1000:1000 /root/talktopdfgpt/data/pdfs
+
+            run_container() {
+              docker run -d \
+                --name talktopdfgpt \
+                --network proxy \
+                -p 5050:7860 \
+                --memory=512m \
+                --cpus=0.5 \
+                --restart unless-stopped \
+                --env-file /root/talktopdfgpt/.env \
+                -v /root/talktopdfgpt/data/pdfs:/app/data/pdfs \
+                "$1" \
+                gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:7860 app:app
+            }
+
+            docker stop talktopdfgpt >/dev/null 2>&1 || true
+            docker rm talktopdfgpt >/dev/null 2>&1 || true
+
+            run_container talktopdfgpt:latest
+
+            HEALTHY=0
+            for i in $(seq 1 12); do
+              if curl -fsS http://127.0.0.1:5050/health >/dev/null 2>&1; then
+                HEALTHY=1
+                break
+              fi
+              sleep 2
+            done
+
+            if [ "$HEALTHY" -ne 1 ]; then
+              echo "New container failed health check; container logs:"
+              docker logs --tail 50 talktopdfgpt || true
+              docker stop talktopdfgpt >/dev/null 2>&1 || true
+              docker rm talktopdfgpt >/dev/null 2>&1 || true
+              if docker image inspect talktopdfgpt:prev >/dev/null 2>&1; then
+                echo "Rolling back to previous image talktopdfgpt:prev..."
+                run_container talktopdfgpt:prev
+              fi
+              exit 1
+            fi
+
+            docker rmi talktopdfgpt:prev >/dev/null 2>&1 || true
+            docker image prune -f >/dev/null 2>&1 || true
+            echo "Deploy succeeded: /health returned 200"

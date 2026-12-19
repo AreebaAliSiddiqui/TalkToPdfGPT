@@ -95,6 +95,7 @@ def init_db() -> bool:
         owner_id TEXT NOT NULL,
         provider TEXT NOT NULL,
         account_email TEXT,
+        provider_account_id TEXT,
         access_token_encrypted TEXT,
         refresh_token_encrypted TEXT,
         token_expires_at TIMESTAMPTZ,
@@ -105,6 +106,7 @@ def init_db() -> bool:
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (owner_id, provider)
     );
+    ALTER TABLE sync_connections ADD COLUMN IF NOT EXISTS provider_account_id TEXT;
 
     CREATE TABLE IF NOT EXISTS sync_sources (
         source_id TEXT PRIMARY KEY,

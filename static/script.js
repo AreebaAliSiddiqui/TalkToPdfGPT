@@ -186,15 +186,19 @@ const cloudSyncOpenBtn = $("cloud-sync-open-btn");
 const cloudSyncModal = $("cloud-sync-modal");
 const closeCloudSyncModal = $("close-cloud-sync-modal");
 const cloudSyncMessage = $("cloud-sync-message");
+const cloudSyncLede = $("cloud-sync-lede");
 const cloudProviderSelect = $("cloud-provider-select");
 const cloudConnectBtn = $("cloud-connect-btn");
 const cloudConfigHint = $("cloud-config-hint");
 const cloudConnectionsList = $("cloud-connections-list");
 const cloudFolderSection = $("cloud-folder-section");
+const cloudFolderHeading = $("cloud-folder-heading");
 const cloudConnectionSelect = $("cloud-connection-select");
+const cloudFolderSelectLabel = $("cloud-folder-select-label");
 const cloudFolderSelect = $("cloud-folder-select");
 const cloudAddFolderBtn = $("cloud-add-folder-btn");
 const cloudFolderEmpty = $("cloud-folder-empty");
+const cloudSyncedHeading = $("cloud-synced-heading");
 const cloudSourcesList = $("cloud-sources-list");
 const cloudRefreshBtn = $("cloud-refresh-btn");
 const toastContainer = $("toast-container");
@@ -2612,7 +2616,7 @@ clearChatBtn.addEventListener("click", () => {
 });
 
 // ============================================================================
-// Cloud Sync (Google Drive & Dropbox)
+// Cloud Sync (Google Drive, Dropbox & Notion)
 // ============================================================================
 
 const cloudSyncState = {
@@ -2642,7 +2646,41 @@ function cloudSyncProviderLabel(providerName) {
     if (provider?.label) return provider.label;
     if (providerName === "google_drive") return "Google Drive";
     if (providerName === "dropbox") return "Dropbox";
+    if (providerName === "notion") return "Notion";
     return "Cloud storage";
+}
+
+function cloudSyncItemLabels(providerName, fallbackName = providerName) {
+    const provider = cloudSyncProvider(providerName);
+    const isNotion = fallbackName === "notion";
+    return {
+        plural: provider?.item_label || (isNotion ? "pages" : "folders"),
+        singular: provider?.item_label_singular || (isNotion ? "page" : "folder"),
+    };
+}
+
+function cloudSyncCurrentProviderName() {
+    const active = cloudSyncState.connections.find(
+        (item) => item.connection_id === cloudSyncState.activeConnectionId
+    );
+    return active?.provider || cloudSyncState.selectedProvider || null;
+}
+
+function cloudSyncHelpText(providerName, plural, singular) {
+    const provider = cloudSyncProvider(providerName);
+    if (provider?.help_text) return provider.help_text;
+    const label = cloudSyncProviderLabel(providerName);
+    return `Import PDFs from a ${label} ${singular}. Sync only reads PDFs you select; it never edits or deletes cloud files.`;
+}
+
+function updateCloudSyncCopy(providerName = cloudSyncCurrentProviderName()) {
+    const labels = cloudSyncItemLabels(providerName);
+    const label = cloudSyncProviderLabel(providerName);
+    cloudSyncLede.textContent = cloudSyncHelpText(providerName, labels.plural, labels.singular);
+    cloudFolderHeading.textContent = `Sync a ${labels.singular}`;
+    cloudFolderSelectLabel.textContent = `${label} ${labels.singular}`;
+    cloudAddFolderBtn.textContent = `Add ${labels.singular}`;
+    cloudSyncedHeading.textContent = `Synced ${labels.plural}`;
 }
 
 function populateCloudSyncProviderSelect() {
@@ -2792,8 +2830,9 @@ function renderCloudSyncConnections() {
         const removeBtn = cloudSyncEl("button", "text-link-btn is-danger", "Disconnect");
         removeBtn.type = "button";
         removeBtn.addEventListener("click", () => {
+            const { plural } = cloudSyncItemLabels(connection.provider);
             openConfirm(
-                `Disconnect this ${providerLabel} account? Stored access is revoked and synced folders are removed from Cloud Sync. Imported documents stay in your library.`,
+                `Disconnect this ${providerLabel} account? Stored access is revoked and synced ${plural} are removed from Cloud Sync. Imported documents stay in your library.`,
                 async () => {
                     try {
                         removeBtn.disabled = true;
@@ -2818,8 +2857,10 @@ function renderCloudSyncConnections() {
 function renderCloudSyncSources() {
     cloudSourcesList.replaceChildren();
     if (!cloudSyncState.sources.length) {
+        const { plural, singular } = cloudSyncItemLabels(cloudSyncCurrentProviderName());
         cloudSourcesList.appendChild(cloudSyncEl(
-            "p", "cloud-sync-empty", "No folders are synced yet. Connect a cloud account and add a folder."
+            "p", "cloud-sync-empty",
+            `No ${plural} are synced yet. Connect a cloud account and add a ${singular}.`
         ));
         return;
     }
@@ -2891,7 +2932,10 @@ function renderCloudSyncSources() {
                             method: "DELETE",
                         });
                         await loadCloudSync();
-                        setCloudSyncMessage("Folder removed from Cloud Sync.");
+                        const { singular } = cloudSyncItemLabels(source.provider);
+                        setCloudSyncMessage(
+                            `${singular.charAt(0).toUpperCase()}${singular.slice(1)} removed from Cloud Sync.`
+                        );
                     } catch (error) {
                         setCloudSyncMessage(error.message, true);
                     }
@@ -2914,18 +2958,21 @@ async function loadCloudSyncFolders(connectionId, isCurrent = () => true) {
     const connection = cloudSyncState.connections.find(
         (item) => item.connection_id === connectionId
     );
+    const providerName = connection?.provider || cloudSyncState.selectedProvider;
     const providerLabel = connection
         ? cloudSyncProviderLabel(connection.provider)
         : "cloud storage";
+    const { plural, singular } = cloudSyncItemLabels(providerName);
+    updateCloudSyncCopy(providerName);
     try {
         const data = await cloudSyncFetch(`/sync/connections/${encodeURIComponent(connectionId)}/folders`);
         if (!isCurrent()) return;
         const folders = Array.isArray(data.folders) ? data.folders : [];
-        cloudFolderEmpty.textContent = `No folders were found in this ${providerLabel} account.`;
+        cloudFolderEmpty.textContent = `No ${plural} were found in this ${providerLabel} account.`;
         folders.forEach((folder) => {
             const option = document.createElement("option");
             option.value = folder.id;
-            option.textContent = folder.name || "Untitled folder";
+            option.textContent = folder.name || `Untitled ${singular}`;
             cloudFolderSelect.appendChild(option);
         });
         cloudFolderEmpty.hidden = folders.length > 0;
@@ -2956,18 +3003,20 @@ async function loadCloudSync() {
         if (!isCurrent()) return false;
         populateCloudSyncProviderSelect();
         renderCloudSyncConnections();
-        renderCloudSyncSources();
         renderCloudSyncConnectionSelect();
         updateCloudSyncProviderControls();
+        updateCloudSyncCopy();
+        renderCloudSyncSources();
         setCloudSyncMessage(error.message, true);
         return false;
     }
 
     populateCloudSyncProviderSelect();
     renderCloudSyncConnections();
-    renderCloudSyncSources();
     renderCloudSyncConnectionSelect();
     updateCloudSyncProviderControls();
+    updateCloudSyncCopy();
+    renderCloudSyncSources();
     await loadCloudSyncFolders(cloudSyncState.activeConnectionId, isCurrent);
     return isCurrent();
 }
@@ -2985,6 +3034,7 @@ cloudRefreshBtn.addEventListener("click", () => loadCloudSync());
 cloudProviderSelect.addEventListener("change", () => {
     cloudSyncState.selectedProvider = cloudProviderSelect.value || null;
     updateCloudSyncProviderControls();
+    updateCloudSyncCopy(cloudSyncState.selectedProvider);
 });
 
 cloudConnectionSelect.addEventListener("change", async () => {
@@ -3026,8 +3076,13 @@ cloudAddFolderBtn.addEventListener("click", async () => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ folder_id: folderId }),
         });
+        const connection = cloudSyncState.connections.find(
+            (item) => item.connection_id === connectionId
+        );
+        const { singular } = cloudSyncItemLabels(connection?.provider);
+        const title = `${singular.charAt(0).toUpperCase()}${singular.slice(1)}`;
         await loadCloudSync();
-        setCloudSyncMessage("Folder added. Use Sync now to import its PDFs.");
+        setCloudSyncMessage(`${title} added. Use Sync now to import its PDFs.`);
     } catch (error) {
         setCloudSyncMessage(error.message, true);
         cloudAddFolderBtn.disabled = false;
@@ -3049,7 +3104,8 @@ function handleCloudSyncRedirect() {
         if (!loaded) return;
         if (sync === "connected") {
             const label = cloudSyncProviderLabel(provider);
-            setCloudSyncMessage(`${label} connected. Choose a folder to start syncing.`);
+            const { singular } = cloudSyncItemLabels(provider);
+            setCloudSyncMessage(`${label} connected. Choose a ${singular} to start syncing.`);
         } else {
             setCloudSyncMessage(CLOUD_SYNC_ERROR_REASONS[reason] || "Cloud storage connection failed.", true);
         }
