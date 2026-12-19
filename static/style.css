@@ -2963,11 +2963,13 @@ button:active:not(:disabled) {
     min-width: 0;
 }
 .ws-row > span:first-child,
-.ws-row > a:first-child {
+.ws-row > a:first-child,
+.ws-row > button:first-child {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+    text-align: left;
 }
 .ws-row-actions {
     display: flex;

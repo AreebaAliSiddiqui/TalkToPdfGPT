@@ -3373,6 +3373,7 @@ if (workspacesBtn && workspacesModal) {
 }
 if (closeWorkspacesModalBtn && workspacesModal) {
     closeWorkspacesModalBtn.addEventListener("click", () => closeLayer(workspacesModal));
+    workspacesModal.addEventListener("click", (e) => { if (e.target === workspacesModal) closeLayer(workspacesModal); });
 }
 if (wsCreateForm) {
     wsCreateForm.addEventListener("submit", async (e) => {
@@ -3405,6 +3406,7 @@ function openShareModal(conv, triggerBtn = null) {
 }
 if (closeShareModalBtn && shareModal) {
     closeShareModalBtn.addEventListener("click", () => closeLayer(shareModal));
+    shareModal.addEventListener("click", (e) => { if (e.target === shareModal) closeLayer(shareModal); });
 }
 if (shareCreateBtn) {
     shareCreateBtn.addEventListener("click", async () => {
@@ -3517,6 +3519,7 @@ if (wsPreviewNext) {
 }
 if (closeWsPreviewModalBtn && wsPreviewModal) {
     closeWsPreviewModalBtn.addEventListener("click", () => closeLayer(wsPreviewModal));
+    wsPreviewModal.addEventListener("click", (e) => { if (e.target === wsPreviewModal) closeLayer(wsPreviewModal); });
 }
 
 // ============================================================================
