@@ -358,12 +358,14 @@ Dropbox setup:
 4. Set the server environment variables (Dropbox calls these the **App key** and **App secret**):
 
 ```env
-DROPBOX_OAUTH_CLIENT_ID=<Dropbox App key>
-DROPBOX_OAUTH_CLIENT_SECRET=<Dropbox App secret>
-DROPBOX_OAUTH_REDIRECT_URI=http://localhost:5000/sync/dropbox/callback
+DROPBOX_APP_KEY=<Dropbox App key>
+DROPBOX_APP_SECRET=<Dropbox App secret>
+DROPBOX_REDIRECT_URI=http://localhost:5000/sync/dropbox/callback
 SYNC_TOKEN_ENCRYPTION_KEY=<Fernet key>
 DATABASE_URL=postgresql://...
 ```
+
+The legacy names `DROPBOX_OAUTH_CLIENT_ID`, `DROPBOX_OAUTH_CLIENT_SECRET`, and `DROPBOX_OAUTH_REDIRECT_URI` are also accepted as fallbacks.
 
 Generate a Fernet key once with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and keep it secret. If `SYNC_TOKEN_ENCRYPTION_KEY` is omitted, tokens are encrypted with a key derived from `FLASK_SECRET_KEY` and a warning is logged; set an explicit key in production and do not rotate it while connections exist (otherwise users must reconnect). OAuth access and refresh tokens are encrypted at rest and are never returned by the API or written to logs.
 
@@ -383,7 +385,7 @@ Manual Dropbox verification (requires your own Dropbox app and test account; liv
 2. Open **Cloud Sync**, select **Dropbox**, and click **Connect Dropbox**. Sign in and authorize. Confirm you return to the app with a connected Dropbox account and that no tokens appear in the URL, page source, or `/sync/connections` response.
 3. Add a small test PDF directly inside a Dropbox folder, choose that folder in the panel, click **Add folder**, then **Sync now**. Confirm the PDF appears in the library and the run reports one import.
 4. Click **Sync now** again and confirm the run skips the unchanged file. Replace the PDF's contents in Dropbox, sync again, and confirm the existing mapping updates without creating a duplicate. Rename the file or its parent folder in Dropbox, sync again, and confirm no duplicate is created.
-5. Delete the PDF from Dropbox and sync again; already imported library documents should remain. Disconnect the account and confirm the connection is removed and the app displays no tokens. For scheduled syncing, run `python -m cloud_sync.worker --once` or the normal worker loop.
+5. Delete the PDF from Dropbox and sync again; already imported library documents should remain. Disconnect the account and confirm the connection is removed, the app displays no tokens, and Dropbox no longer lists the app as connected (also try disconnecting after the access token has expired to verify refresh-before-revoke). For scheduled syncing, run `python -m cloud_sync.worker --once` or the normal worker loop.
 
 For scheduled syncs, run the polling worker (no webhooks):
 

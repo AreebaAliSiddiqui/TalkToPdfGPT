@@ -49,9 +49,12 @@ class FakeResponse:
 
 @pytest.fixture
 def dropbox_env(monkeypatch):
-    monkeypatch.setenv("DROPBOX_OAUTH_CLIENT_ID", "dropbox-client-id")
-    monkeypatch.setenv("DROPBOX_OAUTH_CLIENT_SECRET", "dropbox-client-secret")
-    monkeypatch.setenv("DROPBOX_OAUTH_REDIRECT_URI", "http://localhost:5000/sync/dropbox/callback")
+    monkeypatch.setenv("DROPBOX_APP_KEY", "dropbox-client-id")
+    monkeypatch.setenv("DROPBOX_APP_SECRET", "dropbox-client-secret")
+    monkeypatch.setenv("DROPBOX_REDIRECT_URI", "http://localhost:5000/sync/dropbox/callback")
+    monkeypatch.delenv("DROPBOX_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("DROPBOX_OAUTH_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("DROPBOX_OAUTH_REDIRECT_URI", raising=False)
     monkeypatch.setenv("SYNC_HTTP_TIMEOUT_SECONDS", "5")
     monkeypatch.setenv("SYNC_HTTP_ATTEMPTS", "2")
     monkeypatch.setenv("SYNC_RETRY_BACKOFF_SECONDS", "0")
@@ -207,13 +210,13 @@ def test_authorization_url_uses_offline_read_only_scopes_and_no_secret(dropbox_e
 
 
 def test_missing_configuration_blocks_authorization_and_provider_listing(dropbox_env, monkeypatch):
-    monkeypatch.delenv("DROPBOX_OAUTH_CLIENT_ID")
-    monkeypatch.delenv("DROPBOX_OAUTH_CLIENT_SECRET")
+    monkeypatch.delenv("DROPBOX_APP_KEY")
+    monkeypatch.delenv("DROPBOX_APP_SECRET")
     provider = d.DropboxProvider()
     assert provider.is_configured() is False
     assert provider.missing_configuration() == [
-        "DROPBOX_OAUTH_CLIENT_ID",
-        "DROPBOX_OAUTH_CLIENT_SECRET",
+        "DROPBOX_APP_KEY",
+        "DROPBOX_APP_SECRET",
     ]
     with pytest.raises(ProviderConfigurationError):
         provider.authorization_url("state", "http://localhost/callback")
@@ -222,13 +225,28 @@ def test_missing_configuration_blocks_authorization_and_provider_listing(dropbox
     with pytest.raises(ProviderConfigurationError):
         provider.refresh_access_token("refresh-token")
 
-    monkeypatch.setenv("DROPBOX_OAUTH_CLIENT_ID", "id")
-    monkeypatch.setenv("DROPBOX_OAUTH_CLIENT_SECRET", "secret")
+    monkeypatch.setenv("DROPBOX_APP_KEY", "id")
+    monkeypatch.setenv("DROPBOX_APP_SECRET", "secret")
     providers = {item["name"]: item for item in list_providers()}
     assert providers["dropbox"]["label"] == "Dropbox"
     assert providers["dropbox"]["configured"] is True
     assert providers["dropbox"]["missing_configuration"] == []
     assert isinstance(get_provider("dropbox"), d.DropboxProvider)
+
+
+def test_legacy_oauth_environment_names_are_still_supported(dropbox_env, monkeypatch):
+    monkeypatch.delenv("DROPBOX_APP_KEY")
+    monkeypatch.delenv("DROPBOX_APP_SECRET")
+    monkeypatch.delenv("DROPBOX_REDIRECT_URI")
+    assert d.DropboxProvider().is_configured() is False
+
+    monkeypatch.setenv("DROPBOX_OAUTH_CLIENT_ID", "legacy-id")
+    monkeypatch.setenv("DROPBOX_OAUTH_CLIENT_SECRET", "legacy-secret")
+    monkeypatch.setenv("DROPBOX_OAUTH_REDIRECT_URI", "http://localhost:5000/sync/dropbox/callback")
+    assert sync_config.dropbox_client_id() == "legacy-id"
+    assert sync_config.dropbox_client_secret() == "legacy-secret"
+    assert sync_config.dropbox_redirect_uri() == "http://localhost:5000/sync/dropbox/callback"
+    assert d.DropboxProvider().is_configured() is True
 
 
 def test_exchange_code_and_refresh_use_dropbox_token_endpoint(dropbox_env, monkeypatch):
@@ -649,20 +667,65 @@ def test_get_account_email_and_revocation(dropbox_env, monkeypatch):
 
     def revoke_post(url, headers=None, data=None, timeout=None, **kwargs):
         revoke_calls.append({"url": url, "headers": headers, "data": data, "timeout": timeout})
+        if url == d.TOKEN_URL:
+            return FakeResponse(200, {
+                "access_token": "access-refreshed",
+                "expires_in": 3600,
+                "scope": d.DROPBOX_SCOPES,
+            })
         return FakeResponse(200, {})
 
     monkeypatch.setattr(d.requests, "post", revoke_post)
     assert provider.revoke(access_token="access-1", refresh_token="refresh-1") is None
+    assert len(revoke_calls) == 1
     assert revoke_calls[0]["url"] == d.REVOKE_URL
     assert revoke_calls[0]["headers"]["Authorization"] == "Bearer access-1"
     assert revoke_calls[0]["data"] == "null"
+
+    revoke_calls.clear()
     assert provider.revoke(access_token=None, refresh_token="refresh-1") is None
-    assert revoke_calls[1]["headers"]["Authorization"] == "Bearer refresh-1"
+    assert [call["url"] for call in revoke_calls] == [d.TOKEN_URL, d.REVOKE_URL]
+    assert revoke_calls[0]["data"]["grant_type"] == "refresh_token"
+    assert revoke_calls[0]["data"]["refresh_token"] == "refresh-1"
+    assert revoke_calls[1]["headers"]["Authorization"] == "Bearer access-refreshed"
+
+    revoke_calls.clear()
+    revoke_attempts = []
+
+    def expired_access_post(url, headers=None, data=None, timeout=None, **kwargs):
+        revoke_calls.append({"url": url, "headers": headers, "data": data, "timeout": timeout})
+        if url == d.TOKEN_URL:
+            return FakeResponse(200, {
+                "access_token": "access-refreshed",
+                "expires_in": 3600,
+                "scope": d.DROPBOX_SCOPES,
+            })
+        revoke_attempts.append(headers["Authorization"])
+        if len(revoke_attempts) == 1:
+            return FakeResponse(401, {"error_summary": "expired_access_token/..."})
+        return FakeResponse(200, {})
+
+    monkeypatch.setattr(d.requests, "post", expired_access_post)
+    assert provider.revoke(access_token="expired-access", refresh_token="refresh-1") is None
+    assert [call["url"] for call in revoke_calls] == [d.REVOKE_URL, d.TOKEN_URL, d.REVOKE_URL]
+    assert revoke_attempts == ["Bearer expired-access", "Bearer access-refreshed"]
+
+    revoke_calls.clear()
+
+    def invalid_refresh_post(url, headers=None, data=None, timeout=None, **kwargs):
+        revoke_calls.append(url)
+        if url == d.TOKEN_URL:
+            return FakeResponse(400, {"error": "invalid_grant"})
+        return FakeResponse(200, {})
+
+    monkeypatch.setattr(d.requests, "post", invalid_refresh_post)
+    assert provider.revoke(refresh_token="revoked-refresh") is None
+    assert revoke_calls == [d.TOKEN_URL]
+
     assert provider.revoke() is None
-    assert len(revoke_calls) == 2
 
     monkeypatch.setattr(d.requests, "post", lambda *args, **kwargs: (_ for _ in ()).throw(requests.ConnectionError("down")))
-    assert provider.revoke(access_token="access-1") is None
+    assert provider.revoke(access_token="access-1", refresh_token="refresh-1") is None
 
 
 def test_dropbox_oauth_routes_encrypt_tokens_and_disconnect_revokes(dropbox_app_env, monkeypatch):
@@ -711,7 +774,7 @@ def test_dropbox_oauth_routes_encrypt_tokens_and_disconnect_revokes(dropbox_app_
 
 
 def test_dropbox_route_reports_missing_configuration(dropbox_app_env, monkeypatch):
-    monkeypatch.delenv("DROPBOX_OAUTH_CLIENT_SECRET")
+    monkeypatch.delenv("DROPBOX_APP_SECRET")
     client = _client()
     response = client.post("/sync/dropbox/connect")
     assert response.status_code == 503
@@ -721,7 +784,7 @@ def test_dropbox_route_reports_missing_configuration(dropbox_app_env, monkeypatc
         if item["name"] == "dropbox"
     )
     assert dropbox["configured"] is False
-    assert dropbox["missing_configuration"] == ["DROPBOX_OAUTH_CLIENT_SECRET"]
+    assert dropbox["missing_configuration"] == ["DROPBOX_APP_SECRET"]
 
 
 def test_dropbox_folders_sync_incrementality_rename_and_deleted_file_preservation(dropbox_app_env, monkeypatch):

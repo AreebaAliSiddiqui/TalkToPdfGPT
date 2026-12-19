@@ -10,6 +10,14 @@ def _int_env(name, default):
         return default
 
 
+def _env_value(*names):
+    for name in names:
+        value = (os.getenv(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def google_client_id():
     return os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 
@@ -23,15 +31,15 @@ def google_redirect_uri():
 
 
 def dropbox_client_id():
-    return os.getenv("DROPBOX_OAUTH_CLIENT_ID", "").strip()
+    return _env_value("DROPBOX_APP_KEY", "DROPBOX_OAUTH_CLIENT_ID")
 
 
 def dropbox_client_secret():
-    return os.getenv("DROPBOX_OAUTH_CLIENT_SECRET", "").strip()
+    return _env_value("DROPBOX_APP_SECRET", "DROPBOX_OAUTH_CLIENT_SECRET")
 
 
 def dropbox_redirect_uri():
-    return os.getenv("DROPBOX_OAUTH_REDIRECT_URI", "").strip()
+    return _env_value("DROPBOX_REDIRECT_URI", "DROPBOX_OAUTH_REDIRECT_URI")
 
 
 def token_encryption_key():

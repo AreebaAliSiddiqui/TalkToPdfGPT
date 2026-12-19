@@ -139,9 +139,9 @@ class DropboxProvider(CloudProvider):
     def missing_configuration(cls):
         missing = []
         if not config.dropbox_client_id():
-            missing.append("DROPBOX_OAUTH_CLIENT_ID")
+            missing.append("DROPBOX_APP_KEY")
         if not config.dropbox_client_secret():
-            missing.append("DROPBOX_OAUTH_CLIENT_SECRET")
+            missing.append("DROPBOX_APP_SECRET")
         return missing
 
     @classmethod
@@ -247,21 +247,38 @@ class DropboxProvider(CloudProvider):
         payload = self._token_request(data)
         return self._tokens_from_response(payload)
 
+    def _refresh_for_revocation(self, refresh_token):
+        try:
+            return self.refresh_access_token(refresh_token).access_token
+        except ProviderError as exc:
+            logger.warning("Dropbox token refresh during revocation failed: %s", exc)
+            return None
+
+    def _revoke_token(self, token):
+        return requests.post(
+            REVOKE_URL,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            data="null",
+            timeout=config.http_timeout_seconds(),
+        )
+
     def revoke(self, access_token=None, refresh_token=None):
-        token = access_token or refresh_token
+        token = access_token
+        if not token and refresh_token:
+            token = self._refresh_for_revocation(refresh_token)
         if not token:
             return None
         try:
-            response = requests.post(
-                REVOKE_URL,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                },
-                data="null",
-                timeout=config.http_timeout_seconds(),
-            )
+            response = self._revoke_token(token)
+            if response.status_code == 401 and refresh_token:
+                token = self._refresh_for_revocation(refresh_token)
+                if not token:
+                    return None
+                response = self._revoke_token(token)
             if response.status_code >= 400:
                 logger.warning("Dropbox token revocation returned HTTP %s", response.status_code)
         except requests.RequestException:
