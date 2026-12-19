@@ -8,13 +8,33 @@ import time
 import uuid
 import zipfile
 
-from flask import Flask, Response, g, has_request_context, jsonify, render_template, request, stream_with_context
+from flask import Flask, Response, g, has_request_context, jsonify, redirect, render_template, request, session, stream_with_context, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from auth import (
+    AuthError,
+    authenticate,
+    code_ttl_seconds,
+    complete_signup,
+    current_owner_id,
+    is_auth_enabled,
+    is_email_verification_enabled,
+    issue_token,
+    login_session,
+    logout_session,
+    normalize_email,
+    public_user,
+    register_user,
+    resend_signup_code,
+    resolve_current_user,
+    start_signup,
+)
 from cloud_sync.routes import cloud_sync_bp
 from cloud_sync.store import get_sync_store
 from config import (
     API_AUTH_TOKEN,
+    AUTH_ENABLED,
+    DEFAULT_INSECURE_SECRET_KEY,
     FLASK_SECRET_KEY,
     LOG_LEVEL,
     MAX_PDF_SIZE_BYTES,
@@ -28,6 +48,7 @@ from config import (
 from db.database import (
     build_qa_cache_key,
     check_db_health,
+    conversation_belongs_to,
     db_delete_conversation,
     db_delete_document,
     db_list_documents,
@@ -57,7 +78,9 @@ from generation.usage import add_usage_listener
 from jobs import enqueue_ingest_job, get_job_status
 from pipeline.ingest import ingest_pdf
 from retrieval.retriever import retrieve, retrieve_per_document
+from mailer import MailError, send_verification_code_email
 from security import (
+    SlidingWindowRateLimiter,
     TokenBudget,
     create_rate_limiter,
     create_redis_client,
@@ -67,6 +90,7 @@ from security import (
 from storage.pdf_store import render_pdf_page_png
 from vectorstore.chroma_store import (
     delete_document,
+    document_belongs_to,
     get_collection,
     get_document_chunks,
     get_vector_store_backend,
@@ -85,6 +109,27 @@ app.secret_key = FLASK_SECRET_KEY
 app.config["MAX_CONTENT_LENGTH"] = MAX_PDF_SIZE_BYTES
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+app.config["AUTH_ENABLED"] = AUTH_ENABLED
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.getenv(
+    "SESSION_COOKIE_SECURE",
+    "true" if os.getenv("FLASK_ENV", "").lower() == "production" else "false",
+).lower() == "true"
+
+
+def validate_auth_secret_key(flask_app=app) -> None:
+    """Refuse to run with AUTH_ENABLED=true and the default/empty secret key."""
+    if not flask_app.config.get("AUTH_ENABLED"):
+        return
+    key = flask_app.secret_key or ""
+    if not isinstance(key, str) or not key.strip() or key == DEFAULT_INSECURE_SECRET_KEY:
+        raise RuntimeError(
+            "AUTH_ENABLED=true requires a strong non-default FLASK_SECRET_KEY."
+        )
+
+
+validate_auth_secret_key(app)
 if TRUSTED_PROXY_COUNT > 0:
     # Use the real client IP from X-Forwarded-For when behind a load balancer.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXY_COUNT, x_proto=TRUSTED_PROXY_COUNT)
@@ -108,10 +153,18 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF."
 
-_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/jobs", "/sync")
-_RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream")
+_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations", "/jobs", "/sync")
+_RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream", "/auth/login", "/auth/register")
 _SYNC_CALLBACK_RE = re.compile(r"^/sync/[a-z0-9_]+/callback$")
 _GENERATION_PATH_RE = re.compile(r"^/(ask|ask/stream|documents/[^/]+/(insights|quiz))$")
+# Verification emails are a spam vector, so sign-ups and resends that send email
+# share a much tighter per-IP limit.
+resend_limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=600)
+# Per-account attempts are capped too; this stops one IP guessing codes across many accounts.
+verify_code_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=600)
+
+if AUTH_ENABLED and not is_db_configured():
+    logger.error("AUTH_ENABLED=true but DATABASE_URL is not set; protected routes will return 503.")
 
 
 def _client_key() -> str:
@@ -142,9 +195,15 @@ def _before_request():
 
     is_oauth_callback = _SYNC_CALLBACK_RE.fullmatch(request.path) is not None
     if request.path.startswith(_PROTECTED_PREFIXES) and not is_oauth_callback:
-        expected_token = app.config.get("API_AUTH_TOKEN", API_AUTH_TOKEN)
-        if not verify_bearer_token(request.headers.get("Authorization"), expected_token):
-            return jsonify({"error": "Unauthorized"}), 401
+        if is_auth_enabled():
+            if not is_db_configured():
+                return jsonify({"error": "User authentication requires DATABASE_URL."}), 503
+            if resolve_current_user() is None:
+                return jsonify({"error": "Unauthorized"}), 401
+        else:
+            expected_token = app.config.get("API_AUTH_TOKEN", API_AUTH_TOKEN)
+            if not verify_bearer_token(request.headers.get("Authorization"), expected_token):
+                return jsonify({"error": "Unauthorized"}), 401
 
     if request.path in _RATE_LIMITED_PATHS:
         enforce = not app.config.get("TESTING") or app.config.get("ENABLE_RATE_LIMIT_IN_TESTS")
@@ -234,6 +293,28 @@ def _parse_ask_options(data):
     return persona, compare_mode, json_schema
 
 
+def _owner_kwargs():
+    """Keyword args that scope a data-layer call to the current user (empty when auth is off)."""
+    owner_id = current_owner_id()
+    return {"owner_id": owner_id} if owner_id is not None else {}
+
+
+def _deny_unowned_documents(document_ids):
+    """Return a 404 response if any requested document is not owned by the current user."""
+    owner_id = current_owner_id()
+    if owner_id is None:
+        return None
+    ids = [document_ids] if isinstance(document_ids, str) else list(document_ids or [])
+    try:
+        for doc_id in ids:
+            if not document_belongs_to(doc_id, owner_id):
+                return jsonify({"error": "Document not found"}), 404
+    except Exception:
+        logger.exception("Document ownership check failed")
+        return jsonify({"error": "Unable to verify document access."}), 500
+    return None
+
+
 def _format_sources(retrieved_chunks):
     sources = []
     for idx, chunk in enumerate(retrieved_chunks, start=1):
@@ -263,7 +344,242 @@ def file_too_large(error):
 
 @app.route("/")
 def home():
-    return render_template("index.html")
+    if is_auth_enabled() and (not is_db_configured() or resolve_current_user() is None):
+        return redirect(url_for("login_page"))
+    return render_template("index.html", auth_enabled=is_auth_enabled(), current_user=getattr(g, "current_user", None))
+
+
+@app.route("/login", methods=["GET"])
+def login_page():
+    if not is_auth_enabled():
+        return redirect(url_for("home"))
+    if is_db_configured() and resolve_current_user() is not None:
+        return redirect(url_for("home"))
+    verification = is_email_verification_enabled()
+    # "Change details" from the verify screen comes back here with the sign-up form pre-filled.
+    pending = session.get(_PENDING_SESSION_KEY) if verification else None
+    return render_template("login.html", email_verification=verification, pending=pending or {})
+
+
+_PENDING_SESSION_KEY = "pending_signup"
+
+
+@app.route("/verify", methods=["GET"])
+def verify_page():
+    if not is_auth_enabled() or not is_email_verification_enabled():
+        return redirect(url_for("login_page"))
+    if is_db_configured() and resolve_current_user() is not None:
+        return redirect(url_for("home"))
+    pending = session.get(_PENDING_SESSION_KEY)
+    if not pending or not pending.get("email"):
+        return redirect(url_for("login_page") + "#register")
+    return render_template(
+        "verify.html",
+        masked_email=_mask_email(pending["email"]),
+        email_sent=pending.get("email_sent", True),
+        ttl_minutes=max(1, code_ttl_seconds() // 60),
+        cooldown_seconds=app.config.get("EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS", 60),
+    )
+
+
+def _pending_email(data: dict):
+    """Email from the request body (API clients), else the browser's pending sign-up."""
+    return data.get("email") or (session.get(_PENDING_SESSION_KEY) or {}).get("email")
+
+
+def _auth_data() -> dict:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict() if request.form else {}
+    return data
+
+
+def _auth_payload():
+    data = _auth_data()
+    return data.get("username"), data.get("password")
+
+
+def _mask_email(email: str | None) -> str | None:
+    if not email or "@" not in email:
+        return None
+    local, domain = email.split("@", 1)
+    return f"{local[:1]}{'*' * max(1, min(len(local) - 1, 6))}@{domain}"
+
+
+def _send_code(pending: dict) -> bool:
+    """Email a pending sign-up its code; returns False (and logs) if sending failed."""
+    try:
+        send_verification_code_email(
+            pending["email"], pending["username"], pending["code"], max(1, code_ttl_seconds() // 60)
+        )
+        return True
+    except MailError:
+        return False
+
+
+def _rate_limit_enforced() -> bool:
+    return not app.config.get("TESTING") or app.config.get("ENABLE_RATE_LIMIT_IN_TESTS")
+
+
+def _auth_unavailable():
+    if not is_auth_enabled():
+        return jsonify({"error": "User authentication is not enabled."}), 404
+    if not is_db_configured():
+        return jsonify({"error": "User authentication requires DATABASE_URL."}), 503
+    return None
+
+
+@app.route("/auth/register", methods=["POST"])
+def auth_register():
+    unavailable = _auth_unavailable()
+    if unavailable:
+        return unavailable
+    data = _auth_data()
+
+    if is_email_verification_enabled():
+        if _rate_limit_enforced() and not resend_limiter.is_allowed(request.remote_addr or "unknown"):
+            return jsonify({"error": "Too many sign-up attempts. Please wait a few minutes and try again."}), 429
+        session_pending = session.get(_PENDING_SESSION_KEY) or {}
+        req_email = normalize_email(data.get("email"))
+        presented_token = session_pending.get("signup_token") if req_email and session_pending.get("email") == req_email else None
+        try:
+            pending = start_signup(
+                data.get("username"),
+                data.get("password"),
+                data.get("email"),
+                signup_token=presented_token,
+            )
+        except AuthError as e:
+            return jsonify({"error": str(e)}), 400
+        except Exception:
+            logger.exception("Starting sign-up failed")
+            return jsonify({"error": "Unable to start sign-up."}), 500
+        # A code sent moments ago is still valid (or suppressed to avoid enumeration/takeover), so don't send another.
+        sent = _send_code(pending) if pending.get("code") else True
+        session[_PENDING_SESSION_KEY] = {
+            "email": pending["email"],
+            "username": pending["username"],
+            "email_sent": sent,
+            "signup_token": pending.get("signup_token"),
+        }
+        return jsonify({
+            "verification_required": True,
+            "email_sent": sent,
+            "email": _mask_email(pending["email"]),
+            "next": url_for("verify_page"),
+            "message": (
+                "Enter the 6-digit code we emailed you to finish creating your account."
+                if sent else
+                "We couldn't send the verification email. Try resending the code."
+            ),
+        }), 202
+
+    try:
+        user = register_user(data.get("username"), data.get("password"), email=data.get("email"))
+    except AuthError as e:
+        status = 409 if "Unable to create account" in str(e) else 400
+        return jsonify({"error": str(e)}), status
+    except Exception:
+        logger.exception("User registration failed")
+        return jsonify({"error": "Unable to create account."}), 500
+    login_session(user)
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"], user.get("token_version", 1))}), 201
+
+
+@app.route("/auth/login", methods=["POST"])
+def auth_login():
+    unavailable = _auth_unavailable()
+    if unavailable:
+        return unavailable
+    username, password = _auth_payload()
+    try:
+        user = authenticate(username, password)
+    except Exception:
+        logger.exception("Login failed")
+        return jsonify({"error": "Unable to sign in."}), 500
+    if user is None:
+        return jsonify({"error": "Invalid username or password."}), 401
+    login_session(user)
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"], user.get("token_version", 1))})
+
+
+@app.route("/auth/resend-verification", methods=["POST"])
+def auth_resend_verification():
+    unavailable = _auth_unavailable()
+    if unavailable:
+        return unavailable
+    if not is_email_verification_enabled():
+        return jsonify({"error": "Email verification is not enabled."}), 404
+    if _rate_limit_enforced() and not resend_limiter.is_allowed(request.remote_addr or "unknown"):
+        return jsonify({"error": "Too many requests. Please wait a few minutes and try again."}), 429
+
+    data = _auth_data()
+    try:
+        pending = resend_signup_code(_pending_email(data))
+        if pending:
+            sent = _send_code(pending)
+            if session.get(_PENDING_SESSION_KEY):
+                session[_PENDING_SESSION_KEY] = {**session[_PENDING_SESSION_KEY], "email_sent": sent}
+    except Exception:
+        logger.exception("Resending verification code failed")
+    # Same answer whether or not a sign-up is pending, so this can't be used to probe emails.
+    return jsonify({
+        "message": "If a sign-up is waiting for that email, we've sent a new code.",
+        "cooldown_seconds": app.config.get("EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS", 60),
+    })
+
+
+_CODE_ERRORS = {
+    "invalid": (400, "invalid_code", "That code isn't right. Check the email and try again."),
+    "expired": (400, "code_expired", "This code has expired. Request a new one."),
+    "locked": (400, "code_locked", "Too many attempts. Request a new code."),
+    "taken": (409, "signup_conflict", "That username or email was just taken. Please sign up again with different details."),
+}
+
+
+@app.route("/auth/verify-code", methods=["POST"])
+def auth_verify_code():
+    unavailable = _auth_unavailable()
+    if unavailable:
+        return unavailable
+    if not is_email_verification_enabled():
+        return jsonify({"error": "Email verification is not enabled."}), 404
+    if _rate_limit_enforced() and not verify_code_limiter.is_allowed(request.remote_addr or "unknown"):
+        return jsonify({"error": "Too many attempts. Please wait a few minutes and try again."}), 429
+
+    data = _auth_data()
+    try:
+        result, user = complete_signup(_pending_email(data), data.get("code"))
+    except Exception:
+        logger.exception("Verification code check failed")
+        return jsonify({"error": "Unable to verify right now. Please try again."}), 500
+
+    if result != "verified":
+        status, code, message = _CODE_ERRORS[result]
+        if result == "taken":
+            session.pop(_PENDING_SESSION_KEY, None)
+        return jsonify({"error": message, "code": code}), status
+
+    login_session(user)  # also clears the pending sign-up from the session
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"], user.get("token_version", 1))}), 201
+
+
+@app.route("/auth/logout", methods=["POST"])
+def auth_logout():
+    logout_session()
+    return jsonify({"message": "Logged out"})
+
+
+@app.route("/auth/me", methods=["GET"])
+def auth_me():
+    if not is_auth_enabled():
+        return jsonify({"auth_enabled": False, "user": None})
+    if not is_db_configured():
+        return jsonify({"error": "User authentication requires DATABASE_URL."}), 503
+    user = resolve_current_user()
+    if user is None:
+        return jsonify({"error": "Unauthorized"}), 401
+    return jsonify({"auth_enabled": True, "user": user})
 
 
 @app.route("/health", methods=["GET"])
@@ -327,7 +643,8 @@ def ready():
 @app.route("/documents", methods=["GET"])
 def get_documents():
     try:
-        documents = db_list_documents() if is_db_configured() else list_documents()
+        owner_kwargs = _owner_kwargs()
+        documents = db_list_documents(**owner_kwargs) if is_db_configured() else list_documents(**owner_kwargs)
     except Exception:
         logger.exception("Failed to list documents")
         return jsonify({"error": "Unable to load documents."}), 500
@@ -342,8 +659,11 @@ def rename_document(document_id):
     new_name = (data.get("filename") or "").strip() if isinstance(data, dict) else ""
     if not new_name:
         return jsonify({"error": "Filename is required"}), 400
+    denied = _deny_unowned_documents(document_id)
+    if denied:
+        return denied
     try:
-        updated = db_rename_document(document_id, new_name)
+        updated = db_rename_document(document_id, new_name, **_owner_kwargs())
     except Exception:
         logger.exception("Failed to rename document %s", document_id)
         return jsonify({"error": "Unable to rename document."}), 500
@@ -354,9 +674,10 @@ def rename_document(document_id):
 
 @app.route("/documents/<document_id>", methods=["DELETE"])
 def remove_document(document_id):
+    owner_kwargs = _owner_kwargs()
     try:
-        deleted_chroma = delete_document(document_id)
-        deleted_db = db_delete_document(document_id) if is_db_configured() else False
+        deleted_chroma = delete_document(document_id, **owner_kwargs)
+        deleted_db = db_delete_document(document_id, **owner_kwargs) if is_db_configured() else False
         deleted = deleted_chroma or deleted_db
     except Exception:
         logger.exception("Failed to delete document %s", document_id)
@@ -378,7 +699,7 @@ def get_conversations():
     if not is_db_configured():
         return jsonify({"conversations": []})
     try:
-        return jsonify({"conversations": list_conversations()})
+        return jsonify({"conversations": list_conversations(**_owner_kwargs())})
     except Exception:
         logger.exception("Failed to list conversations")
         return jsonify({"error": "Unable to load conversations."}), 500
@@ -389,6 +710,9 @@ def get_conversation_detail(conversation_id):
     if not is_db_configured():
         return jsonify({"conversation_id": conversation_id, "messages": []})
     try:
+        owner_id = current_owner_id()
+        if owner_id is not None and not conversation_belongs_to(conversation_id, owner_id):
+            return jsonify({"error": "Conversation not found"}), 404
         return jsonify({
             "conversation_id": conversation_id,
             "messages": get_conversation_messages(conversation_id),
@@ -403,7 +727,7 @@ def remove_conversation(conversation_id):
     if not is_db_configured():
         return jsonify({"error": "Database not configured"}), 404
     try:
-        deleted = db_delete_conversation(conversation_id)
+        deleted = db_delete_conversation(conversation_id, **_owner_kwargs())
     except Exception:
         logger.exception("Failed to delete conversation %s", conversation_id)
         return jsonify({"error": "Unable to delete conversation."}), 500
@@ -422,7 +746,7 @@ def rename_conversation(conversation_id):
     if not new_title:
         return jsonify({"error": "Title is required"}), 400
     try:
-        updated = db_rename_conversation(conversation_id, new_title)
+        updated = db_rename_conversation(conversation_id, new_title, **_owner_kwargs())
     except Exception:
         logger.exception("Failed to rename conversation %s", conversation_id)
         return jsonify({"error": "Unable to rename conversation."}), 500
@@ -440,6 +764,10 @@ def get_document_page_preview(document_id, page_number):
         dpi = 150
     highlight = request.args.get("highlight", "").strip() or None
 
+    denied = _deny_unowned_documents(document_id)
+    if denied:
+        return denied
+
     try:
         png_bytes = render_pdf_page_png(document_id, page_number, dpi=dpi, highlight=highlight)
     except FileNotFoundError:
@@ -453,12 +781,15 @@ def get_document_page_preview(document_id, page_number):
     return Response(
         png_bytes,
         mimetype="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": ("private" if is_auth_enabled() else "public") + ", max-age=86400"},
     )
 
 
 @app.route("/documents/<document_id>/insights", methods=["POST"])
 def get_document_insights(document_id):
+    denied = _deny_unowned_documents(document_id)
+    if denied:
+        return denied
     if is_db_configured():
         cached = get_cached_insights(document_id)
         if cached:
@@ -480,6 +811,9 @@ def get_document_insights(document_id):
 
 @app.route("/documents/<document_id>/quiz", methods=["POST"])
 def get_document_quiz(document_id):
+    denied = _deny_unowned_documents(document_id)
+    if denied:
+        return denied
     chunks = get_document_chunks(document_id)
     if not chunks:
         return jsonify({"error": "Document not found"}), 404
@@ -580,7 +914,7 @@ def _handle_zip_upload(file):
                                 dst.write(chunk)
 
                     total_uncompressed += bytes_written
-                    doc_id = ingest_pdf(member_path, filename=safe_name)
+                    doc_id = ingest_pdf(member_path, filename=safe_name, **_owner_kwargs())
                     ingested.append({"document_id": doc_id, "filename": safe_name})
                 except ValueError as e:
                     errors.append({"filename": safe_name, "error": str(e)})
@@ -638,7 +972,12 @@ def upload_pdf():
     file.save(file_path)
 
     try:
-        job_id = enqueue_ingest_job(file_path, filename=file.filename, ingest_fn=ingest_pdf)
+        job_id = enqueue_ingest_job(
+            file_path,
+            filename=file.filename,
+            ingest_fn=ingest_pdf,
+            owner_id=current_owner_id(),
+        )
     except Exception:
         if os.path.exists(file_path):
             os.remove(file_path)
@@ -664,7 +1003,7 @@ def upload_pdf():
 def get_ingest_job(job_id):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job_id):
         return jsonify({"error": "Job not found"}), 404
-    job = get_job_status(job_id)
+    job = get_job_status(job_id, **_owner_kwargs())
     if job is None:
         return jsonify({"error": "Job not found"}), 404
     return jsonify(job)
@@ -676,6 +1015,7 @@ def _persist_turn(data, question, answer, sources=None, groundedness=None):
     conv_id = ensure_conversation(
         data.get("conversation_id") if isinstance(data, dict) else None,
         title=question[:80],
+        **_owner_kwargs(),
     )
     save_message(conv_id, "user", question)
     save_message(conv_id, "assistant", answer, sources=sources, groundedness=groundedness)
@@ -733,6 +1073,10 @@ def ask_question():
     if not target_docs:
         return jsonify({"error": "No document selected"}), 400
 
+    denied = _deny_unowned_documents(target_docs)
+    if denied:
+        return denied
+
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
     cache_key, cached = _lookup_qa_cache(
         target_docs, question, persona, is_compare, json_schema, history
@@ -759,9 +1103,9 @@ def ask_question():
 
     try:
         if is_compare:
-            retrieved_chunks = retrieve_per_document(search_query, target_docs)
+            retrieved_chunks = retrieve_per_document(search_query, target_docs, **_owner_kwargs())
         else:
-            retrieved_chunks = retrieve(search_query, target_docs)
+            retrieved_chunks = retrieve(search_query, target_docs, **_owner_kwargs())
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
     except Exception:
@@ -839,6 +1183,10 @@ def ask_question_stream():
     if not target_docs:
         return jsonify({"error": "No document selected"}), 400
 
+    denied = _deny_unowned_documents(target_docs)
+    if denied:
+        return denied
+
     is_compare = compare_mode and isinstance(target_docs, list) and len(target_docs) >= 2
     cache_key, cached = _lookup_qa_cache(
         target_docs, question, persona, is_compare, json_schema, history
@@ -881,9 +1229,9 @@ def ask_question_stream():
 
     try:
         if is_compare:
-            retrieved_chunks = retrieve_per_document(search_query, target_docs)
+            retrieved_chunks = retrieve_per_document(search_query, target_docs, **_owner_kwargs())
         else:
-            retrieved_chunks = retrieve(search_query, target_docs)
+            retrieved_chunks = retrieve(search_query, target_docs, **_owner_kwargs())
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
     except Exception:

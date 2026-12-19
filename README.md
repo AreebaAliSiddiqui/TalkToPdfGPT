@@ -284,6 +284,47 @@ data/
 
 API credentials should never be committed to GitHub. Production deployments should configure secrets through the hosting provider's environment-variable settings.
 
+### Per-user accounts (optional)
+
+By default the app runs single-tenant (optionally protected by a shared `API_AUTH_TOKEN`). Set the following to give every user a private document library and chat history:
+
+```env
+AUTH_ENABLED=true
+DATABASE_URL=postgresql://...        # required: stores users and ownership
+FLASK_SECRET_KEY=<long random value>  # signs session cookies and API tokens
+SESSION_COOKIE_SECURE=true            # when served over HTTPS
+AUTH_TOKEN_MAX_AGE_SECONDS=604800     # optional, API token lifetime (default 7 days)
+```
+
+- Browser users sign in at `/login`; the session is an HTTP-only, `SameSite=Lax` cookie.
+- API clients call `POST /auth/login` (or `/auth/register`) with `{"username", "password"}` and send the returned `token` as `Authorization: Bearer <token>`.
+- Every document chunk (Chroma / pgvector metadata) and every `documents` / `conversations` row is tagged with `owner_id`. Listing, querying, previewing, renaming and deleting are scoped to the signed-in user; other users' IDs return `404`, unauthenticated requests return `401`.
+- Documents ingested before auth was enabled have no owner and are not visible to any account.
+
+#### Email verification (optional)
+
+Configure any SMTP relay (for example Brevo's free plan: 300 emails/day, no credit card) and new accounts must confirm their email before signing in:
+
+```env
+SMTP_HOST=smtp-relay.brevo.com
+SMTP_PORT=587                         # 465 = implicit TLS, anything else = STARTTLS
+SMTP_USERNAME=<SMTP login>
+SMTP_PASSWORD=<SMTP key>
+MAIL_FROM=<verified sender address>
+MAIL_FROM_NAME=Talk to PDF            # optional
+EMAIL_VERIFICATION_REQUIRED=true      # default; set false to keep SMTP but skip verification
+EMAIL_VERIFICATION_CODE_TTL_SECONDS=900          # optional, code lifetime (15 min)
+EMAIL_VERIFICATION_MAX_ATTEMPTS=5                # optional, wrong guesses allowed per code
+EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS=60    # optional, minimum gap between codes per account
+```
+
+- Sign-up (`POST /auth/register` with `username`, `email`, `password`) returns `202` and emails a 6-digit code. **No account is created yet**: the details wait in `pending_signups`, so an unverified sign-up never reserves a username or email.
+- In the browser, sign-up then moves to a separate **Verify your email** screen (`/verify`) where the code is entered, with "Resend code" and "Change details" (back to the pre-filled sign-up form). The browser's session remembers the pending email, so the page never shows the full address.
+- `POST /auth/verify-code` with `{"email": "...", "code": "123456"}` (`email` optional from the browser) creates the account (already verified), signs the user in and returns `201`. Codes are stored only as keyed hashes, expire after 15 minutes and allow 5 attempts.
+- `POST /auth/resend-verification` with `{"email": "..."}` emails a new code and voids the old one (60 s cooldown per email; sign-ups and resends share a limit of 5 emails per 10 minutes per IP; same response whether or not a sign-up is pending).
+- Users can sign in with their username or email.
+- Without `SMTP_HOST`/`MAIL_FROM`, verification is off and sign-up works as before.
+
 ### Rate limiting and token budgets
 
 `/upload`, `/ask` and `/ask/stream` are rate limited per client IP (`RATE_LIMIT_REQUESTS` per `RATE_LIMIT_WINDOW_SECONDS`). By default limits live in process memory, so each Gunicorn worker or replica counts separately. Point the app at Redis to share them:
@@ -418,7 +459,6 @@ Sync data is owner-scoped. On `main` without a per-user authentication module, t
 Potential improvements for future versions include:
 
 - Managed vector database or durable vector-store persistence
-- User authentication
 - Multi-document management
 - Conversation history
 - Streaming model responses

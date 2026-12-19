@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>Sign in · Talk to PDF</title>
+    <script>
+        (function () {
+            var pref = localStorage.getItem("talktopdf-theme") || "system";
+            var dark = pref === "dark" || (pref === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+            document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        })();
+    </script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='16') }}">
+</head>
+<body>
+<main class="auth-page">
+    <section class="auth-card" aria-labelledby="auth-title">
+        <header class="auth-brand">
+            <span class="brand-mark" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                    <line x1="16" y1="13" x2="8" y2="13"/>
+                    <line x1="16" y1="17" x2="8" y2="17"/>
+                </svg>
+            </span>
+            <span class="brand-name">Talk to PDF</span>
+        </header>
+
+        <h1 id="auth-title" class="auth-title">Welcome back</h1>
+        <p id="auth-subtitle" class="auth-subtitle">Sign in to your private document library.</p>
+
+        <div id="auth-notice" class="auth-notice" role="status" hidden>
+            <span id="auth-notice-text"></span>
+        </div>
+
+        <div class="auth-tabs" role="tablist" aria-label="Account">
+            <button type="button" role="tab" id="tab-login" class="auth-tab" aria-selected="true" aria-controls="auth-form">Sign in</button>
+            <button type="button" role="tab" id="tab-register" class="auth-tab" aria-selected="false" aria-controls="auth-form" tabindex="-1">Create account</button>
+        </div>
+
+        <form id="auth-form" class="auth-form" role="tabpanel" aria-labelledby="tab-login" novalidate>
+            <div class="auth-field">
+                <label for="auth-username" id="username-label">Username or email</label>
+                <input type="text" id="auth-username" name="username" autocomplete="username"
+                       autocapitalize="none" spellcheck="false" required maxlength="254"
+                       aria-describedby="username-hint">
+                <p id="username-hint" class="auth-hint" data-register-only hidden>3–32 characters: letters, numbers, <code>.</code> <code>_</code> <code>-</code></p>
+            </div>
+{% if email_verification %}
+            <div class="auth-field" data-register-only hidden>
+                <label for="auth-email">Email</label>
+                <input type="email" id="auth-email" name="email" autocomplete="email"
+                       autocapitalize="none" spellcheck="false" maxlength="254" aria-describedby="email-hint">
+                <p id="email-hint" class="auth-hint">We'll email you a 6-digit code to confirm it.</p>
+            </div>
+{% endif %}
+
+            <div class="auth-field">
+                <label for="auth-password">Password</label>
+                <div class="password-wrap">
+                    <input type="password" id="auth-password" name="password" autocomplete="current-password"
+                           required minlength="8" maxlength="256" aria-describedby="password-hint capslock-warning">
+                    <button type="button" class="password-toggle" data-target="auth-password"
+                            aria-label="Show password" aria-pressed="false" title="Show password">
+                        <svg class="icon-eye" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/>
+                            <circle cx="12" cy="12" r="3"/>
+                        </svg>
+                        <svg class="icon-eye-off" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.5 0-10-7-10-7a18.45 18.45 0 0 1 5.06-5.94"/>
+                            <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/>
+                            <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>
+                            <line x1="2" y1="2" x2="22" y2="22"/>
+                        </svg>
+                    </button>
+                </div>
+                <p id="password-hint" class="auth-hint" data-register-only hidden>At least 8 characters.</p>
+            </div>
+
+            <div class="auth-field" data-register-only hidden>
+                <label for="auth-confirm">Confirm password</label>
+                <div class="password-wrap">
+                    <input type="password" id="auth-confirm" name="confirm" autocomplete="new-password" maxlength="256">
+                    <button type="button" class="password-toggle" data-target="auth-confirm"
+                            aria-label="Show password" aria-pressed="false" title="Show password">
+                        <svg class="icon-eye" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/>
+                            <circle cx="12" cy="12" r="3"/>
+                        </svg>
+                        <svg class="icon-eye-off" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.5 0-10-7-10-7a18.45 18.45 0 0 1 5.06-5.94"/>
+                            <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/>
+                            <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>
+                            <line x1="2" y1="2" x2="22" y2="22"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <p id="capslock-warning" class="auth-hint auth-hint-warn" hidden>Caps Lock is on.</p>
+
+            <div id="auth-error" class="auth-error" role="alert" hidden>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="8" x2="12" y2="12"/>
+                    <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+                <span id="auth-error-text"></span>
+            </div>
+
+            <button type="submit" id="auth-submit" class="primary-button auth-submit">
+                <span class="auth-spinner" aria-hidden="true" hidden></span>
+                <span id="auth-submit-text">Sign in</span>
+            </button>
+        </form>
+
+        <p class="auth-footnote">Your documents and chats are visible only to your account.</p>
+    </section>
+</main>
+
+<script>
+(function () {
+    var mode = "login";
+    var form = document.getElementById("auth-form");
+    var title = document.getElementById("auth-title");
+    var subtitle = document.getElementById("auth-subtitle");
+    var submit = document.getElementById("auth-submit");
+    var submitText = document.getElementById("auth-submit-text");
+    var spinner = submit.querySelector(".auth-spinner");
+    var errorEl = document.getElementById("auth-error");
+    var errorText = document.getElementById("auth-error-text");
+    var username = document.getElementById("auth-username");
+    var password = document.getElementById("auth-password");
+    var confirmInput = document.getElementById("auth-confirm");
+    var emailInput = document.getElementById("auth-email");
+    var usernameLabel = document.getElementById("username-label");
+    var capsWarning = document.getElementById("capslock-warning");
+    var notice = document.getElementById("auth-notice");
+    var noticeText = document.getElementById("auth-notice-text");
+    var allFields = [username, password, confirmInput].concat(emailInput ? [emailInput] : []);
+    var tabs = { login: document.getElementById("tab-login"), register: document.getElementById("tab-register") };
+
+    function showError(message, field) {
+        errorText.textContent = message;
+        errorEl.hidden = false;
+        allFields.forEach(function (el) { el.removeAttribute("aria-invalid"); });
+        if (field) {
+            field.setAttribute("aria-invalid", "true");
+            field.focus();
+        }
+    }
+
+    function clearError() {
+        errorEl.hidden = true;
+        allFields.forEach(function (el) { el.removeAttribute("aria-invalid"); });
+    }
+
+    function showNotice(message, kind) {
+        noticeText.textContent = message;
+        notice.className = "auth-notice auth-notice-" + (kind || "info");
+        notice.hidden = false;
+    }
+
+    function setMode(next, focusTab) {
+        mode = next;
+        var isLogin = mode === "login";
+        title.textContent = isLogin ? "Welcome back" : "Create your account";
+        subtitle.textContent = isLogin
+            ? "Sign in to your private document library."
+            : "Start your own private PDF workspace.";
+        submitText.textContent = isLogin ? "Sign in" : "Create account";
+        document.title = (isLogin ? "Sign in" : "Create account") + " · Talk to PDF";
+        password.setAttribute("autocomplete", isLogin ? "current-password" : "new-password");
+        form.setAttribute("aria-labelledby", isLogin ? "tab-login" : "tab-register");
+
+        Object.keys(tabs).forEach(function (key) {
+            var active = key === mode;
+            tabs[key].setAttribute("aria-selected", active ? "true" : "false");
+            tabs[key].tabIndex = active ? 0 : -1;
+        });
+        if (focusTab) tabs[mode].focus();
+
+        document.querySelectorAll("[data-register-only]").forEach(function (el) { el.hidden = isLogin; });
+        confirmInput.required = !isLogin;
+        if (isLogin) confirmInput.value = "";
+        if (emailInput) emailInput.required = !isLogin;
+        usernameLabel.textContent = isLogin ? "Username or email" : "Username";
+        username.maxLength = isLogin ? 254 : 32;
+        clearError();
+        history.replaceState(null, "", isLogin ? "/login" : "/login#register");
+    }
+
+    tabs.login.addEventListener("click", function () { setMode("login"); username.focus(); });
+    tabs.register.addEventListener("click", function () { setMode("register"); username.focus(); });
+    document.querySelector(".auth-tabs").addEventListener("keydown", function (e) {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            setMode(mode === "login" ? "register" : "login", true);
+        }
+    });
+
+    // Show / hide password
+    document.querySelectorAll(".password-toggle").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+            var input = document.getElementById(btn.dataset.target);
+            var show = input.type === "password";
+            input.type = show ? "text" : "password";
+            btn.setAttribute("aria-pressed", show ? "true" : "false");
+            var label = show ? "Hide password" : "Show password";
+            btn.setAttribute("aria-label", label);
+            btn.title = label;
+            input.focus({ preventScroll: true });
+            var len = input.value.length;
+            try { input.setSelectionRange(len, len); } catch (e) {}
+        });
+    });
+
+    // Caps Lock hint
+    function updateCaps(e) {
+        if (typeof e.getModifierState === "function") {
+            capsWarning.hidden = !e.getModifierState("CapsLock");
+        }
+    }
+    [password, confirmInput].forEach(function (el) {
+        el.addEventListener("keyup", updateCaps);
+        el.addEventListener("keydown", updateCaps);
+        el.addEventListener("blur", function () { capsWarning.hidden = true; });
+    });
+    allFields.forEach(function (el) {
+        el.addEventListener("input", function () { if (!errorEl.hidden) clearError(); });
+    });
+
+    function validate() {
+        var name = username.value.trim();
+        if (!name) return showError(mode === "login" ? "Enter your username or email." : "Enter a username.", username), false;
+        if (mode === "register" && !/^[A-Za-z0-9_.-]{3,32}$/.test(name)) {
+            return showError("Username must be 3–32 characters: letters, numbers, '.', '_' or '-'.", username), false;
+        }
+        if (mode === "register" && emailInput) {
+            var email = emailInput.value.trim();
+            if (!email) return showError("Enter your email address.", emailInput), false;
+            if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) {
+                return showError("Enter a valid email address.", emailInput), false;
+            }
+        }
+        if (!password.value) return showError("Enter your password.", password), false;
+        if (mode === "register") {
+            if (password.value.length < 8) {
+                return showError("Password must be at least 8 characters.", password), false;
+            }
+            if (password.value !== confirmInput.value) {
+                return showError("Passwords don't match.", confirmInput), false;
+            }
+        }
+        return true;
+    }
+
+    function setLoading(loading) {
+        submit.disabled = loading;
+        spinner.hidden = !loading;
+        submit.setAttribute("aria-busy", loading ? "true" : "false");
+    }
+
+    form.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        clearError();
+        if (!validate()) return;
+        setLoading(true);
+        notice.hidden = true;
+        try {
+            var payload = { username: username.value.trim(), password: password.value };
+            if (mode === "register" && emailInput) payload.email = emailInput.value.trim();
+            var resp = await fetch(mode === "login" ? "/auth/login" : "/auth/register", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            var data = {};
+            try { data = await resp.json(); } catch (e) {}
+            if (!resp.ok) {
+                var field = null;
+                if (resp.status === 409) field = /email/i.test(data.error || "") && emailInput ? emailInput : username;
+                else if (resp.status === 401) field = password;
+                showError(data.error || "Something went wrong. Please try again.", field);
+                return;
+            }
+            if (data.verification_required) {
+                window.location.assign(data.next || "/verify");
+                return;
+            }
+            window.location.assign("/");
+        } catch (e) {
+            showError("Network error. Check your connection and try again.");
+        } finally {
+            setLoading(false);
+        }
+    });
+
+    var pending = {{ pending | tojson }};
+    var startInRegister = window.location.hash === "#register";
+    if (startInRegister && pending.username) username.value = pending.username;
+    if (startInRegister && pending.email && emailInput) emailInput.value = pending.email;
+    setMode(startInRegister ? "register" : "login");
+
+    username.focus();
+})();
+</script>
+</body>
+</html>

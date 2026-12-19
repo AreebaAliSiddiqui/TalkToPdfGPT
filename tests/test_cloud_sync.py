@@ -640,7 +640,7 @@ def test_chroma_hash_lookup_filters_by_owner(monkeypatch):
     monkeypatch.setattr(chroma_store, "get_collection", lambda: collection)
     assert chroma_store.find_document_by_hash("hash-a", owner_id="alice") == "doc-a"
     collection.get.assert_called_once_with(
-        where={"document_hash": "hash-a", "owner_id": "alice"},
+        where={"$and": [{"document_hash": "hash-a"}, {"owner_id": "alice"}]},
         include=["metadatas"],
     )
 
@@ -694,7 +694,7 @@ def test_upsert_document_with_owner_persists_owner_column(monkeypatch):
     database.upsert_document("doc-a", "a.pdf", "hash-a", 1, 1, owner_id="alice")
     sql, params = cursor.execute.call_args.args
     assert "owner_id" in sql
-    assert params == ("doc-a", "a.pdf", "hash-a", "alice", 1, 1)
+    assert params == ("doc-a", "a.pdf", "hash-a", 1, 1, "alice")
 
 
 def test_home_page_includes_cloud_sync_controls():

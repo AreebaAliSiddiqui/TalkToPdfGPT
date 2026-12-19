@@ -99,7 +99,7 @@ def _install_job(job):
     _save_job(job)
 
 
-def _submit_local(job_id, file_path, filename, ingest_fn=None):
+def _submit_local(job_id, file_path, filename, ingest_fn=None, owner_id=None):
     global _executor
     with _executor_lock:
         if _executor is None:
@@ -107,10 +107,10 @@ def _submit_local(job_id, file_path, filename, ingest_fn=None):
                 max_workers=WORKER_COUNT,
                 thread_name_prefix="ingest-job",
             )
-        _executor.submit(run_ingest_job, job_id, file_path, filename, ingest_fn)
+        _executor.submit(run_ingest_job, job_id, file_path, filename, ingest_fn, owner_id)
 
 
-def enqueue_ingest_job(file_path, filename=None, ingest_fn=None):
+def enqueue_ingest_job(file_path, filename=None, ingest_fn=None, owner_id=None):
     job_id = str(uuid.uuid4())
     job = {
         "job_id": job_id,
@@ -119,6 +119,7 @@ def enqueue_ingest_job(file_path, filename=None, ingest_fn=None):
         "progress": 0,
         "message": STAGE_MESSAGES["queued"],
         "filename": filename or os.path.basename(file_path),
+        "owner_id": owner_id,
         "created_at": _now(),
         "updated_at": _now(),
     }
@@ -129,6 +130,7 @@ def enqueue_ingest_job(file_path, filename=None, ingest_fn=None):
             "job_id": job_id,
             "file_path": os.path.abspath(file_path),
             "filename": job["filename"],
+            "owner_id": owner_id,
         })
         try:
             _redis_client.lpush(_QUEUE_KEY, payload)
@@ -139,25 +141,39 @@ def enqueue_ingest_job(file_path, filename=None, ingest_fn=None):
                 _redis_ok = False
             logger.warning("Redis ingest queue unavailable; using in-process worker", exc_info=True)
 
-    _submit_local(job_id, os.path.abspath(file_path), job["filename"], ingest_fn=ingest_fn)
+    _submit_local(
+        job_id,
+        os.path.abspath(file_path),
+        job["filename"],
+        ingest_fn=ingest_fn,
+        owner_id=owner_id,
+    )
     return job_id
 
 
-def get_job_status(job_id):
-    return _load_job(job_id)
+def get_job_status(job_id, owner_id=None):
+    job = _load_job(job_id)
+    if job is None:
+        return None
+    if owner_id is not None and job.get("owner_id") != owner_id:
+        return None
+    return job
 
 
-def _call_ingest(ingest_fn, file_path, filename, progress_callback):
+def _call_ingest(ingest_fn, file_path, filename, progress_callback, owner_id=None):
     try:
         params = inspect.signature(ingest_fn).parameters
     except (TypeError, ValueError):
         params = {}
-    accepts_progress = "progress_callback" in params or any(
+    has_var_kwargs = any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
     )
-    if accepts_progress:
-        return ingest_fn(file_path, filename=filename, progress_callback=progress_callback)
-    return ingest_fn(file_path, filename=filename)
+    kwargs = {"filename": filename}
+    if "progress_callback" in params or has_var_kwargs:
+        kwargs["progress_callback"] = progress_callback
+    if owner_id is not None and ("owner_id" in params or has_var_kwargs):
+        kwargs["owner_id"] = owner_id
+    return ingest_fn(file_path, **kwargs)
 
 
 def _progress_callback(job_id):
@@ -186,7 +202,7 @@ def _remove_temp_file(file_path):
             logger.warning("Failed to remove upload temp file %s", file_path, exc_info=True)
 
 
-def run_ingest_job(job_id, file_path, filename=None, ingest_fn=None):
+def run_ingest_job(job_id, file_path, filename=None, ingest_fn=None, owner_id=None):
     progress_callback = _progress_callback(job_id)
     _update_job(
         job_id,
@@ -200,7 +216,13 @@ def run_ingest_job(job_id, file_path, filename=None, ingest_fn=None):
             from pipeline.ingest import ingest_pdf
 
             ingest_fn = ingest_pdf
-        document_id = _call_ingest(ingest_fn, file_path, filename, progress_callback)
+        document_id = _call_ingest(
+            ingest_fn,
+            file_path,
+            filename,
+            progress_callback,
+            owner_id=owner_id,
+        )
         _remove_temp_file(file_path)
         _update_job(
             job_id,
@@ -260,6 +282,7 @@ def process_next_job(timeout=5):
         payload["job_id"],
         payload["file_path"],
         payload.get("filename"),
+        owner_id=payload.get("owner_id"),
     )
 
 

@@ -33,15 +33,17 @@ def _report_progress(progress_callback, stage, progress, message=None):
         logger.warning("Ingestion progress callback failed", exc_info=True)
 
 
-def ingest_pdf(file_path, filename=None, progress_callback=None, owner_id=None):
+def ingest_pdf(file_path, filename=None, owner_id=None, progress_callback=None):
+    """Ingest a PDF and return its document_id.
+
+    Deduplication is per owner: the same file uploaded by two users produces two
+    independent documents, so neither can see or delete the other's copy.
+    """
     _report_progress(progress_callback, "extracting", 5)
-
     document_hash = calculate_file_hash(file_path)
+    owner_kwargs = {"owner_id": owner_id} if owner_id is not None else {}
 
-    if owner_id is not None:
-        existing_document_id = find_document_by_hash(document_hash, owner_id=owner_id)
-    else:
-        existing_document_id = find_document_by_hash(document_hash)
+    existing_document_id = find_document_by_hash(document_hash, **owner_kwargs)
 
     if existing_document_id:
         _report_progress(progress_callback, "saving", 55)
@@ -52,13 +54,9 @@ def ingest_pdf(file_path, filename=None, progress_callback=None, owner_id=None):
             _report_progress(progress_callback, "chunking", 80)
             chunks = chunk_text(pages)
             display_name = filename or os.path.basename(file_path)
-            if owner_id is not None:
-                upsert_document(
-                    existing_document_id, display_name, document_hash, len(pages), len(chunks),
-                    owner_id=owner_id,
-                )
-            else:
-                upsert_document(existing_document_id, display_name, document_hash, len(pages), len(chunks))
+            upsert_document(
+                existing_document_id, display_name, document_hash, len(pages), len(chunks), **owner_kwargs
+            )
         _report_progress(progress_callback, "ready", 100)
         return existing_document_id
 
@@ -100,12 +98,6 @@ def ingest_pdf(file_path, filename=None, progress_callback=None, owner_id=None):
     except Exception:
         delete_pdf(document_id)
         raise
-    if owner_id is not None:
-        upsert_document(
-            document_id, display_name, document_hash, len(pages), len(chunks),
-            owner_id=owner_id,
-        )
-    else:
-        upsert_document(document_id, display_name, document_hash, len(pages), len(chunks))
+    upsert_document(document_id, display_name, document_hash, len(pages), len(chunks), **owner_kwargs)
     _report_progress(progress_callback, "ready", 100)
     return document_id

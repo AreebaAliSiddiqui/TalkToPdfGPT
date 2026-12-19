@@ -206,6 +206,14 @@ def is_valid_pdf_file(file_path: str) -> bool:
         return False
 
 
+def extract_bearer_token(auth_header: str | None) -> str | None:
+    """Return the token from an 'Authorization: Bearer <token>' header, if present."""
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return None
+    token = auth_header[len("Bearer "):].strip()
+    return token or None
+
+
 def verify_bearer_token(auth_header: str | None, expected_token: str) -> bool:
     """Constant-time comparison for optional Bearer token authentication."""
     if not expected_token:

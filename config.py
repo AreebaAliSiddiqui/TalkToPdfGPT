@@ -29,8 +29,17 @@ MAX_HISTORY_TURNS = 6
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
-FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-insecure-secret-change-me")
+DEFAULT_INSECURE_SECRET_KEY = "dev-insecure-secret-change-me"
+FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY", DEFAULT_INSECURE_SECRET_KEY)
 API_AUTH_TOKEN = os.getenv("API_AUTH_TOKEN", "").strip()
+# Per-user accounts with document/conversation isolation (requires DATABASE_URL).
+AUTH_ENABLED = os.getenv("AUTH_ENABLED", "false").strip().lower() == "true"
+AUTH_TOKEN_MAX_AGE_SECONDS = int(os.getenv("AUTH_TOKEN_MAX_AGE_SECONDS", str(7 * 24 * 3600)))
+# Email verification for new accounts; only active when SMTP_HOST and MAIL_FROM are set.
+EMAIL_VERIFICATION_REQUIRED = os.getenv("EMAIL_VERIFICATION_REQUIRED", "true").strip().lower() == "true"
+EMAIL_VERIFICATION_CODE_TTL_SECONDS = int(os.getenv("EMAIL_VERIFICATION_CODE_TTL_SECONDS", str(15 * 60)))
+EMAIL_VERIFICATION_MAX_ATTEMPTS = int(os.getenv("EMAIL_VERIFICATION_MAX_ATTEMPTS", "5"))
+EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS = int(os.getenv("EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS", "60"))
 RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "60"))
 RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
 # Shared rate limiting / token budgets across workers and replicas (in-memory when unset).

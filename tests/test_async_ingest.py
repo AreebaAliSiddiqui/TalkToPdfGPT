@@ -164,3 +164,89 @@ def test_redis_queue_enqueues_and_worker_completes_job(tmp_path, monkeypatch):
     assert completed["document_id"] == "doc-from-redis"
     assert seen == [(str(source), "queued.pdf")]
     assert not source.exists()
+
+
+def test_job_status_is_owner_scoped_when_auth_enabled(tmp_path, monkeypatch):
+    import app as app_module
+
+    source = tmp_path / "owned.pdf"
+    source.write_bytes(b"%PDF-1.4 owned")
+    monkeypatch.setattr(jobs, "_redis_client", None)
+    monkeypatch.setattr(jobs, "_redis_ok", False)
+    monkeypatch.setitem(app.config, "AUTH_ENABLED", True)
+    monkeypatch.setattr(app_module, "is_auth_enabled", lambda: True)
+    monkeypatch.setattr(app_module, "is_db_configured", lambda: True)
+
+    def fake_ingest(file_path, filename=None, progress_callback=None, owner_id=None):
+        return f"doc-{owner_id}"
+
+    job_id = jobs.enqueue_ingest_job(
+        str(source),
+        filename="owned.pdf",
+        ingest_fn=fake_ingest,
+        owner_id="user-a",
+    )
+
+    client = app.test_client()
+    monkeypatch.setattr(app_module, "resolve_current_user", lambda: {"id": "user-a", "username": "alice"})
+    monkeypatch.setattr(app_module, "current_owner_id", lambda: "user-a")
+    resp_a = client.get(f"/jobs/{job_id}")
+    assert resp_a.status_code == 200
+    assert resp_a.get_json()["owner_id"] == "user-a"
+
+    monkeypatch.setattr(app_module, "resolve_current_user", lambda: {"id": "user-b", "username": "bob"})
+    monkeypatch.setattr(app_module, "current_owner_id", lambda: "user-b")
+    resp_b = client.get(f"/jobs/{job_id}")
+    assert resp_b.status_code == 404
+
+
+def test_redis_queue_passes_owner_id_to_worker_and_ingest(tmp_path, monkeypatch):
+    import json
+
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr(jobs, "_redis_client", fake_redis)
+    monkeypatch.setattr(jobs, "_redis_ok", True)
+    source = tmp_path / "redis_owned.pdf"
+    source.write_bytes(b"%PDF-1.4 redis owned")
+    seen = []
+
+    def fake_ingest(file_path, filename=None, progress_callback=None, owner_id=None):
+        seen.append((file_path, filename, owner_id))
+        return "doc-redis-owned"
+
+    monkeypatch.setattr("pipeline.ingest.ingest_pdf", fake_ingest)
+    job_id = jobs.enqueue_ingest_job(str(source), filename="redis_owned.pdf", owner_id="user-a")
+
+    raw_payload = fake_redis.lists[jobs._QUEUE_KEY][0]
+    payload = json.loads(raw_payload)
+    assert payload["owner_id"] == "user-a"
+
+    assert jobs.get_job_status(job_id, owner_id="user-a")["owner_id"] == "user-a"
+    assert jobs.get_job_status(job_id, owner_id="user-b") is None
+
+    assert jobs.process_next_job(timeout=1) == "doc-redis-owned"
+    assert seen == [(str(source), "redis_owned.pdf", "user-a")]
+    assert not source.exists()
+
+
+def test_job_status_works_without_owner_when_auth_disabled(tmp_path, monkeypatch):
+    import app as app_module
+
+    source = tmp_path / "no_auth.pdf"
+    source.write_bytes(b"%PDF-1.4 no auth")
+    monkeypatch.setattr(jobs, "_redis_client", None)
+    monkeypatch.setattr(jobs, "_redis_ok", False)
+    monkeypatch.setitem(app.config, "AUTH_ENABLED", False)
+    monkeypatch.setattr(app_module, "is_auth_enabled", lambda: False)
+    monkeypatch.setattr(app_module, "current_owner_id", lambda: None)
+
+    job_id = jobs.enqueue_ingest_job(
+        str(source),
+        filename="no_auth.pdf",
+        ingest_fn=lambda path, filename=None, progress_callback=None: "doc-no-auth",
+    )
+
+    client = app.test_client()
+    resp = client.get(f"/jobs/{job_id}")
+    assert resp.status_code == 200
+    assert resp.get_json()["owner_id"] is None
