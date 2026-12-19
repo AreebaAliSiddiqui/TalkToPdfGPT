@@ -3092,6 +3092,117 @@ const closeAnalyticsModalBtn = $("close-analytics-modal");
 const analyticsDaysSelect = $("analytics-days-select");
 const analyticsBody = $("analytics-body");
 
+function buildDailyVolumeChart(daily) {
+    const card = document.createElement("div");
+    card.className = "analytics-chart-card";
+    card.innerHTML = `
+        <div class="analytics-chart-head">
+            <h4>Daily Query Volume</h4>
+            <div class="analytics-legend">
+                <span><i class="analytics-dot analytics-dot-accent"></i>Answered</span>
+                <span><i class="analytics-dot analytics-dot-warn"></i>Unanswered</span>
+            </div>
+        </div>
+    `;
+    if (!daily || !daily.length) {
+        const empty = document.createElement("p");
+        empty.className = "analytics-muted";
+        empty.textContent = "No query activity yet in this period.";
+        card.appendChild(empty);
+        return card;
+    }
+
+    const W = 460;
+    const H = 165;
+    const padL = 28;
+    const padR = 10;
+    const padT = 10;
+    const padB = 24;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxY = Math.max(1, ...daily.map((d) => Number(d.queries || 0)));
+    const slotW = plotW / daily.length;
+    const barW = Math.max(6, Math.min(28, slotW * 0.62));
+
+    let svg = `<svg class="analytics-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Daily query volume bar chart">`;
+    [0, 0.5, 1].forEach((frac) => {
+        const y = (padT + plotH * (1 - frac)).toFixed(1);
+        const tick = Math.round(maxY * frac);
+        svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--color-border)" stroke-dasharray="3 3"/>`;
+        svg += `<text x="${padL - 6}" y="${Number(y) + 4}" text-anchor="end" font-size="10" fill="var(--color-text-muted)">${tick}</text>`;
+    });
+
+    daily.forEach((d, idx) => {
+        const total = Number(d.queries || 0);
+        const unans = Math.min(total, Number(d.unanswered || 0));
+        const ans = Math.max(0, total - unans);
+        const totalH = (total / maxY) * plotH;
+        const ansH = (ans / maxY) * plotH;
+        const unansH = (unans / maxY) * plotH;
+        const x = padL + idx * slotW + (slotW - barW) / 2;
+        const yTop = padT + plotH - totalH;
+
+        svg += `<g><title>${escapeHtml(d.date)}: ${total} queries (${unans} unanswered)</title>`;
+        if (ansH > 0) {
+            svg += `<rect x="${x.toFixed(1)}" y="${(padT + plotH - ansH).toFixed(1)}" width="${barW.toFixed(1)}" height="${ansH.toFixed(1)}" rx="3" fill="var(--color-accent)"/>`;
+        }
+        if (unansH > 0) {
+            svg += `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${unansH.toFixed(1)}" rx="3" fill="var(--color-warn)"/>`;
+        }
+        if (daily.length <= 10 || idx === 0 || idx === daily.length - 1 || idx === Math.floor(daily.length / 2)) {
+            svg += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" fill="var(--color-text-muted)">${escapeHtml((d.date || "").slice(5))}</text>`;
+        }
+        svg += `</g>`;
+    });
+    svg += `</svg>`;
+    card.insertAdjacentHTML("beforeend", svg);
+    return card;
+}
+
+function buildQualityDonutCard(s) {
+    const card = document.createElement("div");
+    card.className = "analytics-chart-card";
+    card.innerHTML = `<div class="analytics-chart-head"><h4>Quality &amp; Cache Efficiency</h4></div>`;
+
+    const total = Number(s.total_queries || 0);
+    const ans = Number(s.answered_queries || 0);
+    const cached = Number(s.cached_hits || 0);
+    const ansPct = total > 0 ? Math.round((ans / total) * 100) : 100;
+    const cachePct = total > 0 ? Math.round((cached / total) * 100) : 0;
+
+    const r = 42;
+    const circ = 2 * Math.PI * r;
+    const ansLen = (ansPct / 100) * circ;
+
+    card.insertAdjacentHTML("beforeend", `
+        <div class="analytics-donut-wrap">
+            <svg class="analytics-donut-svg" viewBox="0 0 112 112" role="img" aria-label="Answered rate ${ansPct}%">
+                <circle cx="56" cy="56" r="${r}" fill="none" stroke="var(--color-surface-muted)" stroke-width="12"/>
+                <circle cx="56" cy="56" r="${r}" fill="none" stroke="var(--color-accent)" stroke-width="12"
+                    stroke-dasharray="${ansLen.toFixed(1)} ${circ.toFixed(1)}" stroke-linecap="round"
+                    transform="rotate(-90 56 56)"/>
+                <text x="56" y="53" text-anchor="middle" font-size="18" font-weight="700" fill="var(--color-text)">${total > 0 ? ansPct + "%" : "—"}</text>
+                <text x="56" y="69" text-anchor="middle" font-size="10" fill="var(--color-text-muted)">Answered</text>
+            </svg>
+            <div class="analytics-bars-stack">
+                <div class="analytics-meter-row">
+                    <div class="analytics-meter-top"><span>Answer Rate</span><strong>${ansPct}%</strong></div>
+                    <div class="analytics-meter-track"><div class="analytics-meter-fill" style="width:${ansPct}%"></div></div>
+                </div>
+                <div class="analytics-meter-row">
+                    <div class="analytics-meter-top"><span>Cache Hit Rate</span><strong>${cachePct}%</strong></div>
+                    <div class="analytics-meter-track"><div class="analytics-meter-fill" style="width:${cachePct}%"></div></div>
+                </div>
+                <div class="analytics-meter-row">
+                    <div class="analytics-meter-top"><span>Unanswered Gaps</span><strong>${s.unanswered_queries ?? 0}</strong></div>
+                    <div class="analytics-meter-track"><div class="analytics-meter-fill analytics-meter-fill-warn" style="width:${total > 0 ? (100 - ansPct) : 0}%"></div></div>
+                </div>
+            </div>
+        </div>
+    `);
+    return card;
+}
+
 async function loadAnalyticsDashboard() {
     if (!analyticsBody) return;
     const days = analyticsDaysSelect ? analyticsDaysSelect.value : "30";
@@ -3106,20 +3217,36 @@ async function loadAnalyticsDashboard() {
         const s = data.summary || {};
         analyticsBody.innerHTML = "";
 
+        const totalQ = Number(s.total_queries ?? 0);
+        const totalTokens = Number(s.total_tokens ?? 0);
+        const cachedHits = Number(s.cached_hits ?? 0);
+        const avgTok = totalQ > 0 ? Math.round(totalTokens / totalQ) : 0;
+
         const kpis = document.createElement("div");
         kpis.className = "analytics-kpis";
         [
-            ["Total Queries", s.total_queries ?? 0],
-            ["Unanswered Gaps", s.unanswered_queries ?? 0],
-            ["Gemini Tokens", (s.total_tokens ?? 0).toLocaleString()],
-            ["PDFs / Pages", `${s.total_documents ?? 0} / ${s.total_pages ?? 0}`],
-        ].forEach(([label, val]) => {
+            ["Total Queries", totalQ.toLocaleString(), `${s.answered_queries ?? 0} answered`],
+            ["Cache Hits", cachedHits.toLocaleString(), `${totalQ > 0 ? Math.round((cachedHits / totalQ) * 100) : 0}% quota saved`],
+            ["Unanswered Gaps", (s.unanswered_queries ?? 0).toLocaleString(), "Needs doc coverage"],
+            ["Gemini Tokens", totalTokens.toLocaleString(), `~${avgTok.toLocaleString()} / query`],
+            ["Library", `${s.total_documents ?? 0} PDFs`, `${s.total_pages ?? 0} pages · ${s.total_chunks ?? 0} chunks`],
+        ].forEach(([label, val, sub]) => {
             const card = document.createElement("div");
             card.className = "analytics-kpi";
-            card.innerHTML = `<span class="analytics-kpi-label">${escapeHtml(label)}</span><span class="analytics-kpi-value">${escapeHtml(String(val))}</span>`;
+            card.innerHTML = `
+                <span class="analytics-kpi-label">${escapeHtml(label)}</span>
+                <span class="analytics-kpi-value">${escapeHtml(String(val))}</span>
+                <span class="analytics-kpi-sub">${escapeHtml(String(sub))}</span>
+            `;
             kpis.appendChild(card);
         });
         analyticsBody.appendChild(kpis);
+
+        const chartsGrid = document.createElement("div");
+        chartsGrid.className = "analytics-charts-grid";
+        chartsGrid.appendChild(buildDailyVolumeChart(data.daily_volume || []));
+        chartsGrid.appendChild(buildQualityDonutCard(s));
+        analyticsBody.appendChild(chartsGrid);
 
         const renderListSection = (titleText, items, emptyText, isGap = false) => {
             const sec = document.createElement("div");
@@ -3134,18 +3261,23 @@ async function loadAnalyticsDashboard() {
                 sec.appendChild(p);
                 return sec;
             }
+            const maxCount = Math.max(1, ...items.map((x) => Number(x.count || 0)));
             const list = document.createElement("div");
             list.className = "analytics-list";
             items.forEach((item) => {
                 const row = document.createElement("div");
                 row.className = "analytics-row";
+                const bar = document.createElement("div");
+                bar.className = `analytics-row-bar${isGap ? " analytics-row-bar-warn" : ""}`;
+                bar.style.width = `${Math.round((Number(item.count || 0) / maxCount) * 100)}%`;
                 const q = document.createElement("span");
                 q.className = "analytics-row-q";
                 q.textContent = item.question;
                 q.title = item.question;
                 const badge = document.createElement("span");
                 badge.className = `analytics-badge${isGap ? " analytics-badge-warn" : ""}`;
-                badge.textContent = `${item.count}x`;
+                badge.textContent = `${item.count}×`;
+                row.appendChild(bar);
                 row.appendChild(q);
                 row.appendChild(badge);
                 list.appendChild(row);
@@ -3154,12 +3286,15 @@ async function loadAnalyticsDashboard() {
             return sec;
         };
 
-        analyticsBody.appendChild(
+        const listsGrid = document.createElement("div");
+        listsGrid.className = "analytics-lists-grid";
+        listsGrid.appendChild(
             renderListSection("Top Questions", data.top_questions, "No questions asked in this period.")
         );
-        analyticsBody.appendChild(
+        listsGrid.appendChild(
             renderListSection("Unanswered & Low-Grounding Gaps", data.unanswered_gaps, "No unanswered query gaps found.", true)
         );
+        analyticsBody.appendChild(listsGrid);
     } catch {
         analyticsBody.innerHTML = '<p class="analytics-muted">Failed to load analytics.</p>';
     }
