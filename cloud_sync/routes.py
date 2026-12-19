@@ -73,6 +73,7 @@ def _callback_uri(provider_name):
     redirect_uris = {
         "google_drive": config.google_redirect_uri,
         "dropbox": config.dropbox_redirect_uri,
+        "notion": config.notion_redirect_uri,
     }
     getter = redirect_uris.get(provider_name)
     configured = getter() if getter else ""

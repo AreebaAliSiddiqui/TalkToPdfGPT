@@ -61,10 +61,20 @@ def complete_connection(provider_name, owner_id, state, code, error=None):
 
     provider = get_provider(provider_name)
     tokens = provider.exchange_code(code, record["redirect_uri"])
-    account_email = provider.get_account_email(tokens.access_token)
+    if tokens.provider_account_id is not None or tokens.account_label is not None:
+        account_label = tokens.account_label or tokens.provider_account_id or ""
+    else:
+        account_label = provider.get_account_email(tokens.access_token)
 
     existing = store.get_connection_by_provider(owner_id, provider_name)
-    if existing and existing.get("account_email") != account_email:
+    same_account = False
+    if existing:
+        existing_provider_account = existing.get("provider_account_id")
+        if tokens.provider_account_id is not None:
+            same_account = existing_provider_account == tokens.provider_account_id
+        elif existing_provider_account is None:
+            same_account = existing.get("account_email") == account_label
+    if existing and not same_account:
         try:
             provider.revoke(
                 access_token=decrypt_token(existing.get("access_token_encrypted")),
@@ -86,19 +96,25 @@ def complete_connection(provider_name, owner_id, state, code, error=None):
             refresh_encrypted,
             tokens.expires_at,
             scopes=tokens.scopes,
+            account_email=account_label,
+            provider_account_id=tokens.provider_account_id,
         )
         connection_id = existing["connection_id"]
     else:
         connection_id = store.create_connection(
             owner_id=owner_id,
             provider=provider_name,
-            account_email=account_email,
+            account_email=account_label,
             access_token_encrypted=access_encrypted,
             refresh_token_encrypted=refresh_encrypted,
             token_expires_at=tokens.expires_at,
             scopes=tokens.scopes,
+            provider_account_id=tokens.provider_account_id,
         )
-    return store.get_connection(connection_id, owner_id)
+    connection = store.get_connection(connection_id, owner_id)
+    if connection is not None:
+        connection["account_label"] = account_label
+    return connection
 
 
 def get_valid_access_token(connection, force_refresh=False, failed_access_token=None):
