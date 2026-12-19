@@ -32,9 +32,10 @@ class FakeUserStore:
             "password_hash": password_hash,
             "email": email,
             "email_verified": bool(email_verified),
+            "token_version": 1,
         }
         self.by_name[username] = user
-        return {"id": user["id"], "username": username, "email": email}
+        return {"id": user["id"], "username": username, "email": email, "token_version": 1}
 
     def get_user_by_username(self, username):
         return self.by_name.get(username)
@@ -46,13 +47,14 @@ class FakeUserStore:
         return None
 
     # -- pending sign-ups (mirror db.database's pending_signups functions)
-    def save_pending_signup(self, email, username, password_hash, code_hash, ttl_seconds):
+    def save_pending_signup(self, email, username, password_hash, code_hash, ttl_seconds, signup_token=None):
         now = datetime.now(timezone.utc)
         self.pending[email] = {
             "email": email,
             "username": username,
             "password_hash": password_hash,
             "code_hash": code_hash,
+            "signup_token": signup_token,
             "expires_at": now + timedelta(seconds=ttl_seconds),
             "sent_at": now,
             "attempts": 0,
@@ -91,8 +93,13 @@ class FakeUserStore:
     def get_user_by_id(self, user_id):
         for user in self.by_name.values():
             if user["id"] == user_id:
-                return {"id": user["id"], "username": user["username"]}
+                return {"id": user["id"], "username": user["username"], "token_version": user.get("token_version", 1)}
         return None
+
+    def bump_user_token_version(self, user_id):
+        for user in self.by_name.values():
+            if user["id"] == user_id:
+                user["token_version"] = user.get("token_version", 1) + 1
 
 
 @pytest.fixture
@@ -102,6 +109,7 @@ def auth_app(monkeypatch):
     monkeypatch.setattr("auth.get_user_by_username", store.get_user_by_username)
     monkeypatch.setattr("auth.get_user_by_id", store.get_user_by_id)
     monkeypatch.setattr("auth.get_user_by_email", store.get_user_by_email)
+    monkeypatch.setattr("auth.bump_user_token_version", store.bump_user_token_version)
     monkeypatch.setattr("app.is_db_configured", lambda: True)
     app.config["AUTH_ENABLED"] = True
     app.config["TESTING"] = True
@@ -320,3 +328,42 @@ def test_ensure_conversation_never_reuses_another_users_id(monkeypatch):
     assert conv_id != "bobs-chat"
     last_insert = mock_cursor.execute.call_args_list[-1].args
     assert last_insert[1] == (conv_id, "hi", "alice-id")
+
+
+def test_logout_revokes_bearer_token(auth_app):
+    client = app.test_client()
+    token = _register(client).get_json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.get("/auth/me", headers=headers).status_code == 200
+    assert client.post("/auth/logout", headers=headers).status_code == 200
+    assert client.get("/auth/me", headers=headers).status_code == 401
+
+
+def test_auth_enabled_refuses_default_or_empty_secret_key():
+    from app import validate_auth_secret_key
+    from config import DEFAULT_INSECURE_SECRET_KEY
+    from flask import Flask
+
+    dummy = Flask("test")
+    dummy.config["AUTH_ENABLED"] = True
+    dummy.secret_key = DEFAULT_INSECURE_SECRET_KEY
+    with pytest.raises(RuntimeError, match="FLASK_SECRET_KEY"):
+        validate_auth_secret_key(dummy)
+
+    dummy.secret_key = ""
+    with pytest.raises(RuntimeError, match="FLASK_SECRET_KEY"):
+        validate_auth_secret_key(dummy)
+
+    dummy.secret_key = "a-real-random-production-secret"
+    validate_auth_secret_key(dummy)
+
+
+def test_invalid_smtp_port_raises_mail_error(monkeypatch):
+    import mailer
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.test")
+    monkeypatch.setenv("MAIL_FROM", "noreply@example.com")
+    monkeypatch.setenv("SMTP_PORT", "not-a-number")
+    with pytest.raises(mailer.MailError, match="SMTP_PORT"):
+        mailer.send_email("user@example.com", "Subj", "Body")

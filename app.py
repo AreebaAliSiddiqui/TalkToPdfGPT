@@ -28,6 +28,7 @@ from auth import (
 from config import (
     API_AUTH_TOKEN,
     AUTH_ENABLED,
+    DEFAULT_INSECURE_SECRET_KEY,
     FLASK_SECRET_KEY,
     LOG_LEVEL,
     MAX_PDF_SIZE_BYTES,
@@ -91,7 +92,24 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 app.config["AUTH_ENABLED"] = AUTH_ENABLED
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
+app.config["SESSION_COOKIE_SECURE"] = os.getenv(
+    "SESSION_COOKIE_SECURE",
+    "true" if os.getenv("FLASK_ENV", "").lower() == "production" else "false",
+).lower() == "true"
+
+
+def validate_auth_secret_key(flask_app=app) -> None:
+    """Refuse to run with AUTH_ENABLED=true and the default/empty secret key."""
+    if not flask_app.config.get("AUTH_ENABLED"):
+        return
+    key = flask_app.secret_key or ""
+    if not isinstance(key, str) or not key.strip() or key == DEFAULT_INSECURE_SECRET_KEY:
+        raise RuntimeError(
+            "AUTH_ENABLED=true requires a strong non-default FLASK_SECRET_KEY."
+        )
+
+
+validate_auth_secret_key(app)
 
 rate_limiter = SlidingWindowRateLimiter(
     max_requests=RATE_LIMIT_REQUESTS,
@@ -344,19 +362,29 @@ def auth_register():
     if is_email_verification_enabled():
         if _rate_limit_enforced() and not resend_limiter.is_allowed(request.remote_addr or "unknown"):
             return jsonify({"error": "Too many sign-up attempts. Please wait a few minutes and try again."}), 429
+        session_pending = session.get(_PENDING_SESSION_KEY) or {}
+        presented_token = session_pending.get("signup_token") if session_pending.get("email") == (data.get("email") or "").strip().lower() else None
         try:
-            pending = start_signup(data.get("username"), data.get("password"), data.get("email"))
+            pending = start_signup(
+                data.get("username"),
+                data.get("password"),
+                data.get("email"),
+                signup_token=presented_token,
+            )
         except AuthError as e:
-            status = 409 if ("taken" in str(e) or "already exists" in str(e)) else 400
-            return jsonify({"error": str(e)}), status
+            return jsonify({"error": str(e)}), 400
         except Exception:
             logger.exception("Starting sign-up failed")
             return jsonify({"error": "Unable to start sign-up."}), 500
-        # A code sent moments ago is still valid, so don't send another.
-        sent = _send_code(pending) if pending["code"] else True
-        session[_PENDING_SESSION_KEY] = {
-            "email": pending["email"], "username": pending["username"], "email_sent": sent,
-        }
+        # A code sent moments ago is still valid (or suppressed to avoid enumeration/takeover), so don't send another.
+        sent = _send_code(pending) if pending.get("code") else True
+        if pending.get("signup_token"):
+            session[_PENDING_SESSION_KEY] = {
+                "email": pending["email"],
+                "username": pending["username"],
+                "email_sent": sent,
+                "signup_token": pending["signup_token"],
+            }
         return jsonify({
             "verification_required": True,
             "email_sent": sent,
@@ -372,13 +400,13 @@ def auth_register():
     try:
         user = register_user(data.get("username"), data.get("password"), email=data.get("email"))
     except AuthError as e:
-        status = 409 if ("taken" in str(e) or "already exists" in str(e)) else 400
+        status = 409 if "Unable to create account" in str(e) else 400
         return jsonify({"error": str(e)}), status
     except Exception:
         logger.exception("User registration failed")
         return jsonify({"error": "Unable to create account."}), 500
     login_session(user)
-    return jsonify({"user": public_user(user), "token": issue_token(user["id"])}), 201
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"], user.get("token_version", 1))}), 201
 
 
 @app.route("/auth/login", methods=["POST"])
@@ -395,7 +423,7 @@ def auth_login():
     if user is None:
         return jsonify({"error": "Invalid username or password."}), 401
     login_session(user)
-    return jsonify({"user": public_user(user), "token": issue_token(user["id"])})
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"], user.get("token_version", 1))})
 
 
 @app.route("/auth/resend-verification", methods=["POST"])
@@ -456,7 +484,7 @@ def auth_verify_code():
         return jsonify({"error": message, "code": code}), status
 
     login_session(user)  # also clears the pending sign-up from the session
-    return jsonify({"user": public_user(user), "token": issue_token(user["id"])}), 201
+    return jsonify({"user": public_user(user), "token": issue_token(user["id"], user.get("token_version", 1))}), 201
 
 
 @app.route("/auth/logout", methods=["POST"])

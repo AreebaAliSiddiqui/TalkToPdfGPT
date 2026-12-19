@@ -130,12 +130,14 @@ def init_db() -> bool:
         password_hash TEXT NOT NULL,
         email TEXT,
         email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+        token_version INTEGER NOT NULL DEFAULT 1,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
-    -- Email verification migration for users tables created before it existed.
+    -- Email verification & token-revocation migrations for existing users tables.
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
 
     -- Sign-ups waiting for their emailed code. No user row exists until the code is
     -- confirmed, so an unverified sign-up never reserves a username or email.
@@ -144,11 +146,13 @@ def init_db() -> bool:
         username TEXT NOT NULL,
         password_hash TEXT NOT NULL,
         code_hash TEXT NOT NULL,
+        signup_token TEXT,
         expires_at TIMESTAMPTZ NOT NULL,
         sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         attempts INTEGER NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE pending_signups ADD COLUMN IF NOT EXISTS signup_token TEXT;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower
         ON users (LOWER(email)) WHERE email IS NOT NULL;
 
@@ -587,10 +591,10 @@ def create_user(
             )
             if cur.fetchone() is None:
                 return None
-    return {"id": user_id, "username": username, "email": email}
+    return {"id": user_id, "username": username, "email": email, "token_version": 1}
 
 
-_USER_COLUMNS = "id, username, password_hash, email, email_verified"
+_USER_COLUMNS = "id, username, password_hash, email, email_verified, COALESCE(token_version, 1) AS token_version"
 
 
 def get_user_by_username(username: str) -> dict | None:
@@ -615,7 +619,14 @@ def get_user_by_email(email: str) -> dict | None:
             return dict(row) if row else None
 
 
-def save_pending_signup(email: str, username: str, password_hash: str, code_hash: str, ttl_seconds: int) -> None:
+def save_pending_signup(
+    email: str,
+    username: str,
+    password_hash: str,
+    code_hash: str,
+    ttl_seconds: int,
+    signup_token: str | None = None,
+) -> None:
     """Create or replace the pending sign-up for email with a fresh code (attempts reset)."""
     if not is_db_configured():
         return
@@ -626,17 +637,18 @@ def save_pending_signup(email: str, username: str, password_hash: str, code_hash
             cur.execute("DELETE FROM pending_signups WHERE expires_at < NOW() - INTERVAL '1 day'")
             cur.execute(
                 """
-                INSERT INTO pending_signups (email, username, password_hash, code_hash, expires_at, sent_at, attempts)
-                VALUES (%s, %s, %s, %s, NOW() + make_interval(secs => %s), NOW(), 0)
+                INSERT INTO pending_signups (email, username, password_hash, code_hash, signup_token, expires_at, sent_at, attempts)
+                VALUES (%s, %s, %s, %s, %s, NOW() + make_interval(secs => %s), NOW(), 0)
                 ON CONFLICT (email) DO UPDATE SET
                     username = EXCLUDED.username,
                     password_hash = EXCLUDED.password_hash,
                     code_hash = EXCLUDED.code_hash,
+                    signup_token = EXCLUDED.signup_token,
                     expires_at = EXCLUDED.expires_at,
                     sent_at = NOW(),
                     attempts = 0
                 """,
-                (email, username, password_hash, code_hash, int(ttl_seconds)),
+                (email, username, password_hash, code_hash, signup_token, int(ttl_seconds)),
             )
 
 
@@ -681,7 +693,7 @@ def get_pending_signup(email: str) -> dict | None:
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                "SELECT email, username, sent_at, expires_at <= NOW() AS expired FROM pending_signups WHERE email = %s",
+                "SELECT email, username, signup_token, sent_at, expires_at <= NOW() AS expired FROM pending_signups WHERE email = %s",
                 (email,),
             )
             row = cur.fetchone()
@@ -727,6 +739,22 @@ def get_user_by_id(user_id: str) -> dict | None:
     _ensure_schema()
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT id, username FROM users WHERE id = %s", (user_id,))
+            cur.execute(
+                "SELECT id, username, COALESCE(token_version, 1) AS token_version FROM users WHERE id = %s",
+                (user_id,),
+            )
             row = cur.fetchone()
             return dict(row) if row else None
+
+
+def bump_user_token_version(user_id: str) -> None:
+    """Increment token_version to immediately revoke all outstanding bearer tokens for user_id."""
+    if not is_db_configured() or not user_id:
+        return
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = %s",
+                (user_id,),
+            )

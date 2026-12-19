@@ -19,6 +19,7 @@ _STORE_FUNCS = (
     "get_user_by_username",
     "get_user_by_id",
     "get_user_by_email",
+    "bump_user_token_version",
     "save_pending_signup",
     "update_pending_signup_details",
     "refresh_pending_code",
@@ -123,17 +124,39 @@ def test_correct_code_creates_verified_account_and_signs_in(verify_app):
     assert login.status_code == 200
 
 
-def test_unverified_signup_does_not_block_the_real_owner(verify_app):
+def test_other_caller_cannot_overwrite_active_pending_signup(verify_app):
     store, outbox = verify_app
-    # Someone signs up with alice's email but never gets the code...
+    victim_client = app.test_client()
+    attacker_client = app.test_client()
+
+    # Victim starts sign-up
+    resp = _signup(victim_client, username="alice", password="victim-password")
+    assert resp.status_code == 202
+    assert len(outbox) == 1
+
+    # Attacker tries to overwrite victim's active pending sign-up (both inside and after cooldown)
+    app.config["EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS"] = 0
+    atk_resp = _signup(attacker_client, username="attacker", password="attacker-password")
+    assert atk_resp.status_code == 202
+    assert len(outbox) == 1  # no new code sent to victim with attacker details
+    assert store.pending[EMAIL]["username"] == "alice"
+
+    # Completing with the victim's code creates the account with the victim's original credentials
+    assert _verify(victim_client, outbox[0]["code"]).status_code == 201
+    assert "alice" in store.by_name
+    assert "attacker" not in store.by_name
+    assert app.test_client().post("/auth/login", json={"username": "alice", "password": "victim-password"}).status_code == 200
+    assert app.test_client().post("/auth/login", json={"username": "alice", "password": "attacker-password"}).status_code == 401
+
+
+def test_expired_pending_signup_does_not_block_real_owner(verify_app):
+    store, outbox = verify_app
     _signup(app.test_client(), username="squatter", password="squatter-pass")
-    # ...alice can still sign up with her own email and username of choice.
+    store.pending[EMAIL]["expires_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+
     resp = _signup(app.test_client(), username="alice")
     assert resp.status_code == 202
     assert store.pending[EMAIL]["username"] == "alice"
-
-    app.config["EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS"] = 0
-    _signup(app.test_client(), username="alice")
     assert _verify(app.test_client(), outbox[-1]["code"]).status_code == 201
     assert list(store.by_name) == ["alice"]
 
@@ -158,13 +181,16 @@ def test_conflict_at_completion_when_username_taken_meanwhile(verify_app):
     assert "first@example.com" not in store.pending
 
 
-def test_existing_accounts_still_rejected_at_signup(verify_app):
+def test_existing_accounts_do_not_enumerate_at_signup(verify_app):
     store, outbox = verify_app
     store.create_user("alice", "hash", email=EMAIL, email_verified=True)
-    assert _signup(app.test_client()).status_code == 409
-    resp = _signup(app.test_client(), username="alice2")
-    assert resp.status_code == 409 and "email already exists" in resp.get_json()["error"]
+    # Uniform 202 response prevents email/username enumeration, and no email/pending row is created.
+    r1 = _signup(app.test_client())
+    r2 = _signup(app.test_client(), username="alice2")
+    assert r1.status_code == 202 and r1.get_json()["verification_required"] is True
+    assert r2.status_code == 202 and r2.get_json()["verification_required"] is True
     assert outbox == []
+    assert store.pending == {}
 
 
 def test_wrong_codes_lock_after_max_attempts(verify_app):
@@ -204,13 +230,14 @@ def test_unknown_email_gets_generic_error(verify_app):
 
 def test_signing_up_again_within_cooldown_keeps_code_but_updates_details(verify_app):
     store, outbox = verify_app
-    _signup(app.test_client(), username="alice", password="first-password")
-    resp = _signup(app.test_client(), username="alice_b", password="second-password")
+    client = app.test_client()
+    _signup(client, username="alice", password="first-password")
+    resp = _signup(client, username="alice_b", password="second-password")
     assert resp.status_code == 202 and resp.get_json()["email_sent"] is True
     assert len(outbox) == 1  # no second email inside the cooldown
     assert store.pending[EMAIL]["username"] == "alice_b"
 
-    assert _verify(app.test_client(), outbox[0]["code"]).status_code == 201
+    assert _verify(client, outbox[0]["code"]).status_code == 201
     assert "alice_b" in store.by_name
     ok = app.test_client().post("/auth/login", json={"username": "alice_b", "password": "second-password"})
     assert ok.status_code == 200

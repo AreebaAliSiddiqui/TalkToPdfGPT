@@ -32,7 +32,11 @@ def send_email(to_address: str, subject: str, text_body: str, html_body: str | N
         raise MailError("Email is not configured (SMTP_HOST / MAIL_FROM).")
 
     host = _setting("SMTP_HOST")
-    port = int(_setting("SMTP_PORT", "587") or "587")
+    raw_port = _setting("SMTP_PORT", "587") or "587"
+    try:
+        port = int(raw_port)
+    except ValueError as e:
+        raise MailError(f"Invalid SMTP_PORT configuration: {raw_port!r}") from e
     username = _setting("SMTP_USERNAME")
     password = _setting("SMTP_PASSWORD")
     sender = _setting("MAIL_FROM")

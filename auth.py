@@ -28,6 +28,7 @@ from config import (
     EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS,
 )
 from db.database import (
+    bump_user_token_version,
     consume_pending_attempt,
     create_user,
     delete_pending_signup,
@@ -66,18 +67,23 @@ def _serializer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(current_app.secret_key, salt=_TOKEN_SALT)
 
 
-def issue_token(user_id: str) -> str:
-    return _serializer().dumps({"uid": user_id})
+def issue_token(user_id: str, token_version: int = 1) -> str:
+    return _serializer().dumps({"uid": user_id, "tv": int(token_version)})
 
 
-def _user_id_from_token(token: str) -> str | None:
+def _token_payload_from_token(token: str) -> tuple[str, int] | None:
     max_age = current_app.config.get("AUTH_TOKEN_MAX_AGE_SECONDS", AUTH_TOKEN_MAX_AGE_SECONDS)
     try:
         payload = _serializer().loads(token, max_age=max_age)
     except (BadSignature, SignatureExpired):
         return None
-    uid = payload.get("uid") if isinstance(payload, dict) else None
-    return uid if isinstance(uid, str) and uid else None
+    if not isinstance(payload, dict):
+        return None
+    uid = payload.get("uid")
+    tv = payload.get("tv", 1)
+    if not isinstance(uid, str) or not uid or not isinstance(tv, int):
+        return None
+    return uid, tv
 
 
 def _validate_credentials(username, password) -> tuple[str, str]:
@@ -115,22 +121,20 @@ def public_user(user: dict) -> dict:
 
 
 def _validate_new_account(username, password, email) -> tuple[str, str, str | None]:
-    """Validate sign-up input and check the username/email aren't used by a real account."""
+    """Validate sign-up input."""
     username, password = _validate_credentials(username, password)
     email = _validate_email(email)
-    if get_user_by_username(username) is not None:
-        raise AuthError("Username is already taken.")
-    if email and get_user_by_email(email) is not None:
-        raise AuthError("An account with this email already exists.")
     return username, password, email
 
 
 def register_user(username, password, email=None) -> dict:
     """Create an account immediately (used when email verification is off)."""
     username, password, email = _validate_new_account(username, password, email)
+    if get_user_by_username(username) is not None or (email and get_user_by_email(email) is not None):
+        raise AuthError("Unable to create account with those details.")
     user = create_user(username, generate_password_hash(password), email=email)
     if user is None:
-        raise AuthError("Username is already taken.")
+        raise AuthError("Unable to create account with those details.")
     return user
 
 
@@ -149,7 +153,12 @@ def authenticate(identifier, password) -> dict | None:
         return None
     if not check_password_hash(user["password_hash"], password):
         return None
-    return {"id": user["id"], "username": user["username"], "email": user.get("email")}
+    return {
+        "id": user["id"],
+        "username": user["username"],
+        "email": user.get("email"),
+        "token_version": user.get("token_version", 1),
+    }
 
 
 # ---------------------------------------------------------------- pending sign-ups
@@ -184,21 +193,41 @@ def resend_wait_seconds(pending: dict | None) -> int:
     return max(0, int(cooldown - elapsed + 0.999))
 
 
-def start_signup(username, password, email) -> dict:
+def start_signup(username, password, email, signup_token: str | None = None) -> dict:
     """Validate and hold a sign-up until its email is confirmed. No account is created here.
 
-    Returns {"email", "username", "code"}; code is None when one was sent moments ago
-    (the earlier code stays valid and the new details replace the old ones).
+    Returns {"email", "username", "code", "signup_token"}; code is None when one was sent
+    moments ago or when an existing account/active sign-up prevents starting a new one.
     """
     username, password, email = _validate_new_account(username, password, email)
+
+    # Avoid account/email enumeration: return silently without creating a pending row or emailing.
+    if get_user_by_username(username) is not None or (email and get_user_by_email(email) is not None):
+        return {"email": email, "username": username, "code": None, "signup_token": None, "suppressed": True}
+
     password_hash = generate_password_hash(password)
     pending = get_pending_signup(email)
-    if pending and not pending["expired"] and resend_wait_seconds(pending) > 0:
-        update_pending_signup_details(email, username, password_hash)
-        return {"email": email, "username": username, "code": None}
+    if pending and not pending["expired"]:
+        expected_token = pending.get("signup_token") or ""
+        presented_token = signup_token or ""
+        if not expected_token or not presented_token or not hmac.compare_digest(expected_token, presented_token):
+            # Another caller must not overwrite an active pending sign-up's credentials.
+            return {"email": email, "username": pending["username"], "code": None, "signup_token": None, "suppressed": True}
+        if resend_wait_seconds(pending) > 0:
+            update_pending_signup_details(email, username, password_hash)
+            return {"email": email, "username": username, "code": None, "signup_token": expected_token}
+        code = _new_code()
+        save_pending_signup(
+            email, username, password_hash, _hash_code(email, code), code_ttl_seconds(), signup_token=expected_token
+        )
+        return {"email": email, "username": username, "code": code, "signup_token": expected_token}
+
+    new_token = secrets.token_urlsafe(24)
     code = _new_code()
-    save_pending_signup(email, username, password_hash, _hash_code(email, code), code_ttl_seconds())
-    return {"email": email, "username": username, "code": code}
+    save_pending_signup(
+        email, username, password_hash, _hash_code(email, code), code_ttl_seconds(), signup_token=new_token
+    )
+    return {"email": email, "username": username, "code": code, "signup_token": new_token}
 
 
 def resend_signup_code(email) -> dict | None:
@@ -250,6 +279,10 @@ def login_session(user: dict) -> None:
 
 
 def logout_session() -> None:
+    user = resolve_current_user()
+    if user and user.get("id"):
+        bump_user_token_version(user["id"])
+    g.pop("current_user", None)
     session.clear()
 
 
@@ -259,13 +292,19 @@ def resolve_current_user() -> dict | None:
         return g.current_user
 
     user_id = None
+    token_tv = None
     token = extract_bearer_token(request.headers.get("Authorization"))
     if token:
-        user_id = _user_id_from_token(token)
+        parsed = _token_payload_from_token(token)
+        if parsed is not None:
+            user_id, token_tv = parsed
     if user_id is None:
         user_id = session.get("user_id")
 
     user = get_user_by_id(user_id) if user_id else None
+    if user is not None and token_tv is not None:
+        if int(user.get("token_version", 1)) != int(token_tv):
+            user = None
     if user is None and session.get("user_id"):
         session.clear()
     g.current_user = user

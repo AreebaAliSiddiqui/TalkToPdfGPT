@@ -29,7 +29,8 @@ MAX_HISTORY_TURNS = 6
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
-FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-insecure-secret-change-me")
+DEFAULT_INSECURE_SECRET_KEY = "dev-insecure-secret-change-me"
+FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY", DEFAULT_INSECURE_SECRET_KEY)
 API_AUTH_TOKEN = os.getenv("API_AUTH_TOKEN", "").strip()
 # Per-user accounts with document/conversation isolation (requires DATABASE_URL).
 AUTH_ENABLED = os.getenv("AUTH_ENABLED", "false").strip().lower() == "true"
