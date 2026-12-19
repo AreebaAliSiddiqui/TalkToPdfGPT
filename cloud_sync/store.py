@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import threading
 import uuid
@@ -84,6 +85,25 @@ def _sanitize_error(message):
     return text[:500] if text else None
 
 
+class _LockedConnection:
+    def __init__(self, connection, update_tokens, update_status):
+        self.connection = connection
+        self._update_tokens = update_tokens
+        self._update_status = update_status
+
+    def update_tokens(
+        self, access_token_encrypted, refresh_token_encrypted,
+        token_expires_at, scopes=None,
+    ):
+        return self._update_tokens(
+            access_token_encrypted, refresh_token_encrypted,
+            token_expires_at, scopes,
+        )
+
+    def update_status(self, status, last_error=None):
+        return self._update_status(status, last_error)
+
+
 class MemorySyncStore:
     def __init__(self):
         self._lock = threading.RLock()
@@ -122,6 +142,23 @@ class MemorySyncStore:
                 if row["owner_id"] == owner_id and row["provider"] == provider:
                     return dict(row)
         return None
+
+    @contextmanager
+    def lock_connection(self, connection_id):
+        with self._lock:
+            row = self._connections.get(connection_id)
+            current = dict(row) if row else None
+
+            def update_tokens(access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes):
+                return self.update_connection_tokens(
+                    connection_id, access_token_encrypted, refresh_token_encrypted,
+                    token_expires_at, scopes=scopes,
+                )
+
+            def update_status(status, last_error=None):
+                return self.update_connection_status(connection_id, status, last_error)
+
+            yield _LockedConnection(current, update_tokens, update_status)
 
     def create_connection(
         self, owner_id, provider, account_email, access_token_encrypted,
@@ -516,6 +553,48 @@ class PostgresSyncStore:
                     (owner_id, provider),
                 )
                 return _normalize(cur.fetchone())
+
+    @contextmanager
+    def lock_connection(self, connection_id):
+        _ensure_schema()
+        with get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    f"SELECT {CONNECTION_COLUMNS} FROM sync_connections "
+                    "WHERE connection_id = %s FOR UPDATE",
+                    (connection_id,),
+                )
+                current = _normalize(cur.fetchone())
+
+            def update_tokens(access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes):
+                sql = """
+                UPDATE sync_connections SET
+                    access_token_encrypted = %s,
+                    refresh_token_encrypted = COALESCE(%s, refresh_token_encrypted),
+                    token_expires_at = %s,
+                    scopes = COALESCE(%s, scopes),
+                    status = 'connected',
+                    last_error = NULL,
+                    updated_at = NOW()
+                WHERE connection_id = %s
+                """
+                with conn.cursor() as cur:
+                    cur.execute(sql, (
+                        access_token_encrypted, refresh_token_encrypted,
+                        token_expires_at, scopes, connection_id,
+                    ))
+                    return cur.rowcount > 0
+
+            def update_status(status, last_error=None):
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE sync_connections SET status = %s, last_error = %s, updated_at = NOW() "
+                        "WHERE connection_id = %s",
+                        (status, _sanitize_error(last_error), connection_id),
+                    )
+                    return cur.rowcount > 0
+
+            yield _LockedConnection(current, update_tokens, update_status)
 
     def create_connection(
         self, owner_id, provider, account_email, access_token_encrypted,

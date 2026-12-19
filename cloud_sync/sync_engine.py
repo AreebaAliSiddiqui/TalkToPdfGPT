@@ -43,7 +43,9 @@ def _download_with_refresh(provider, connection, file_id, destination):
     try:
         return provider.download_file(token, file_id, destination)
     except ProviderAuthError:
-        refreshed = get_valid_access_token(connection, force_refresh=True)
+        refreshed = get_valid_access_token(
+            connection, force_refresh=True, failed_access_token=token
+        )
         return provider.download_file(refreshed, file_id, destination)
 
 
@@ -52,7 +54,9 @@ def _list_with_refresh(provider, connection, folder_id):
     try:
         return provider.list_pdf_files(token, folder_id)
     except ProviderAuthError:
-        refreshed = get_valid_access_token(connection, force_refresh=True)
+        refreshed = get_valid_access_token(
+            connection, force_refresh=True, failed_access_token=token
+        )
         return provider.list_pdf_files(refreshed, folder_id)
 
 
