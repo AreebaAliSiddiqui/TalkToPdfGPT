@@ -1,28 +1,55 @@
+import logging
 import os
 import shutil
 
 import pymupdf
 
 from config import PDF_STORAGE_DIR
+from storage.object_store import get_remote_store
+
+logger = logging.getLogger(__name__)
+
+# PDF_STORAGE_DIR is the source of truth when STORAGE_BACKEND=local. With a
+# remote backend (s3) it acts as a local working cache: the object store holds the
+# durable copy and files are re-downloaded on demand after a container restart.
+
+
+def _object_key(document_id: str) -> str:
+    return f"{os.path.basename(document_id)}.pdf"
 
 
 def _safe_pdf_path(document_id: str) -> str:
-    safe_id = os.path.basename(document_id)
-    return os.path.join(PDF_STORAGE_DIR, f"{safe_id}.pdf")
+    return os.path.join(PDF_STORAGE_DIR, _object_key(document_id))
 
 
 def save_pdf(source_path: str, document_id: str) -> str:
-    """Persist a copy of the uploaded PDF for visual page previews."""
+    """Persist a copy of the uploaded PDF (locally and, if configured, in object storage).
+
+    Raises ObjectStoreError (a RuntimeError) if the remote upload fails.
+    """
     os.makedirs(PDF_STORAGE_DIR, exist_ok=True)
     dest_path = _safe_pdf_path(document_id)
     if not os.path.exists(dest_path):
         shutil.copyfile(source_path, dest_path)
+
+    remote = get_remote_store()
+    if remote is not None:
+        key = _object_key(document_id)
+        if not remote.exists(key):
+            remote.upload_file(dest_path, key)
     return dest_path
 
 
 def get_pdf_path(document_id: str) -> str | None:
+    """Return a local path to the stored PDF, fetching it from object storage if needed."""
     path = _safe_pdf_path(document_id)
-    return path if os.path.exists(path) else None
+    if os.path.exists(path):
+        return path
+
+    remote = get_remote_store()
+    if remote is not None and remote.download_file(_object_key(document_id), path):
+        return path
+    return None
 
 
 def _cache_dir() -> str:
@@ -35,11 +62,19 @@ def _cached_page_path(document_id: str, page_number: int, dpi: int) -> str:
 
 
 def delete_pdf(document_id: str) -> bool:
+    """Delete the stored PDF (local copy, remote object and rendered page cache)."""
     path = _safe_pdf_path(document_id)
     removed = False
     if os.path.exists(path):
         os.remove(path)
         removed = True
+
+    remote = get_remote_store()
+    if remote is not None:
+        try:
+            removed = remote.delete(_object_key(document_id)) or removed
+        except Exception:
+            logger.exception("Failed to delete stored PDF object for %s", document_id)
 
     safe_id = os.path.basename(document_id)
     cache_dir = _cache_dir()
