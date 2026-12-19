@@ -3217,6 +3217,7 @@ if (apiKeyPreviewWidgetBtn) {
         s.src = `${window.location.origin}/widget.js?ts=${Date.now()}`;
         s.setAttribute("data-api-key", lastCreatedWidgetKey);
         s.setAttribute("data-title", "Ask our Docs");
+        s.setAttribute("data-theme", document.documentElement.getAttribute("data-theme") || "auto");
         document.body.appendChild(s);
         closeLayer(apiKeysModal);
         showToast("Widget loaded at bottom-right!");
