@@ -15,7 +15,7 @@
             document.documentElement.setAttribute("data-theme-pref", pref);
         })();
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='17') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='18') }}">
 </head>
 <body>
 <a class="skip-link" href="#question">Skip to chat</a>
@@ -642,7 +642,7 @@
         <div class="modal-body confirm-body">
             <p id="share-modal-desc" class="ws-muted">Create a read-only link that opens this conversation and its cited PDF page previews.</p>
             <div class="ws-inline-form">
-                <select id="share-ttl-select" class="rename-input" aria-label="Link expiration">
+                <select id="share-ttl-select" class="ws-role-select" aria-label="Link expiration">
                     <option value="3600">Expires in 1 hour</option>
                     <option value="86400" selected>Expires in 24 hours</option>
                     <option value="604800">Expires in 7 days</option>
@@ -667,6 +667,6 @@
 <!-- Toast Region -->
 <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-<script src="{{ url_for('static', filename='script.js', v='17') }}"></script>
+<script src="{{ url_for('static', filename='script.js', v='18') }}"></script>
 </body>
 </html>

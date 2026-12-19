@@ -3206,7 +3206,7 @@ async function loadWorkspaceDetail(wsId) {
             label.textContent = `${m.username}${m.email ? ` (${m.email})` : ""}`;
             row.appendChild(label);
             const right = document.createElement("div");
-            right.className = "ws-inline-form";
+            right.className = "ws-row-actions";
             const pill = document.createElement("span");
             pill.className = "ws-role-pill";
             pill.textContent = m.role;
@@ -3233,7 +3233,7 @@ async function loadWorkspaceDetail(wsId) {
             addForm.className = "ws-inline-form";
             addForm.innerHTML = `
                 <input type="text" class="rename-input" placeholder="Username or email" required>
-                <select class="rename-input" style="max-width:110px">
+                <select class="ws-role-select" aria-label="Member role">
                     <option value="viewer">Viewer</option>
                     <option value="editor">Editor</option>
                     <option value="owner">Owner</option>
