@@ -15,7 +15,7 @@
             document.documentElement.setAttribute("data-theme-pref", pref);
         })();
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='16') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='17') }}">
 </head>
 <body>
 <a class="skip-link" href="#question">Skip to chat</a>
@@ -127,6 +127,16 @@
             </div>
 
             {% if auth_enabled and current_user %}
+            <!-- Workspaces -->
+            <button type="button" id="workspaces-btn" class="ghost-btn" title="Team workspaces and shared collections" aria-haspopup="dialog">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                    <circle cx="9" cy="7" r="4"/>
+                    <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                    <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+                <span class="btn-label">Workspaces</span>
+            </button>
             <!-- Signed-in user -->
             <div class="user-chip" title="Signed in as {{ current_user.username }}">
                 <span class="user-chip-name">{{ current_user.username }}</span>
@@ -600,9 +610,63 @@
     </div>
 </div>
 
+<!-- Workspaces Modal -->
+<div id="workspaces-modal" class="modal-backdrop" hidden>
+    <div class="modal-card workspaces-modal-card" role="dialog" aria-modal="true" aria-labelledby="workspaces-modal-title">
+        <div class="modal-header">
+            <h3 id="workspaces-modal-title">Team Workspaces</h3>
+            <button type="button" id="close-workspaces-modal" class="icon-close-btn" aria-label="Close workspaces">×</button>
+        </div>
+        <div class="modal-body workspaces-layout">
+            <aside class="ws-sidebar">
+                <form id="ws-create-form" class="ws-inline-form">
+                    <input type="text" id="ws-name-input" class="rename-input" placeholder="New workspace name..." maxlength="120" required>
+                    <button type="submit" class="primary-button">Create</button>
+                </form>
+                <div id="ws-list" class="ws-list"></div>
+            </aside>
+            <section id="ws-detail" class="ws-detail">
+                <p class="ws-empty">Select or create a workspace to manage members and shared PDFs/chats.</p>
+            </section>
+        </div>
+    </div>
+</div>
+
+<!-- Share Conversation Modal -->
+<div id="share-modal" class="modal-backdrop" hidden>
+    <div class="modal-card confirm-modal-card" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+        <div class="modal-header">
+            <h3 id="share-modal-title">Share conversation</h3>
+            <button type="button" id="close-share-modal" class="icon-close-btn" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body confirm-body">
+            <p id="share-modal-desc" class="ws-muted">Create a read-only link that opens this conversation and its cited PDF page previews.</p>
+            <div class="ws-inline-form">
+                <select id="share-ttl-select" class="rename-input" aria-label="Link expiration">
+                    <option value="3600">Expires in 1 hour</option>
+                    <option value="86400" selected>Expires in 24 hours</option>
+                    <option value="604800">Expires in 7 days</option>
+                    <option value="">No expiration</option>
+                </select>
+                <button type="button" id="share-create-btn" class="primary-button">Create link</button>
+            </div>
+            <div id="share-result-wrap" class="share-result-wrap" hidden>
+                <input type="text" id="share-url-input" class="rename-input" readonly aria-label="Shareable link">
+                <div class="confirm-actions">
+                    <a id="share-open-link" class="secondary-button" href="#" target="_blank" rel="noopener">Open</a>
+                    <button type="button" id="share-copy-btn" class="primary-button">Copy link</button>
+                </div>
+            </div>
+            <div class="confirm-actions share-footer-actions">
+                <button type="button" id="share-revoke-btn" class="secondary-button ws-danger-btn">Revoke all links</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- Toast Region -->
 <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-<script src="{{ url_for('static', filename='script.js', v='16') }}"></script>
+<script src="{{ url_for('static', filename='script.js', v='17') }}"></script>
 </body>
 </html>
