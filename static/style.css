@@ -591,6 +591,23 @@ button:active:not(:disabled) {
 .menu-item-danger { color: var(--color-danger); }
 .menu-item-danger:hover { background: var(--color-danger-soft); }
 
+.menu-divider {
+    height: 1px;
+    background: var(--color-border);
+    margin: 4px 0;
+}
+
+.menu-user-meta {
+    padding: 6px var(--space-3);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mobile-auth-menu-item { display: none; }
+
 /* ==========================================================================
    Main Body & Collapsible Sidebar (Desktop Rail + Mobile Drawer)
    ========================================================================== */
@@ -2174,9 +2191,15 @@ button:active:not(:disabled) {
 }
 
 @media (max-width: 900px) {
+    .topbar {
+        padding: 0 var(--space-3);
+        gap: var(--space-2);
+    }
+
     .topbar-divider,
     .rag-pill,
-    .btn-label { display: none; }
+    .btn-label,
+    .user-chip-name { display: none; }
 
     .mobile-only-btn { display: inline-flex; }
 
@@ -2185,7 +2208,12 @@ button:active:not(:disabled) {
         top: var(--topbar-height);
         bottom: 0;
         left: 0;
+        width: min(var(--sidebar-width), 86vw);
         box-shadow: var(--shadow-lg);
+    }
+
+    .sidebar-expanded {
+        width: 100%;
     }
 
     .sidebar.collapsed {
@@ -2226,11 +2254,147 @@ button:active:not(:disabled) {
     .composer-dock { padding: var(--space-2) var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom)); }
 }
 
+@media (max-width: 640px) {
+    .user-chip { display: none; }
+    .mobile-auth-menu-item { display: block; }
+}
+
 @media (max-width: 560px) {
+    .app-shell,
+    .chat-main { overflow-x: hidden; }
+
+    .topbar {
+        padding: 0 var(--space-2);
+        gap: var(--space-1);
+    }
+
+    .topbar-left {
+        flex: 1 1 0;
+        min-width: 0;
+        gap: 6px;
+    }
+
+    .topbar-right {
+        flex-shrink: 0;
+        gap: 4px;
+    }
+
     .brand-name { display: none; }
-    .doc-switcher-chip { max-width: 170px; }
+
+    .topbar .popover-anchor {
+        min-width: 0;
+    }
+
+    .topbar-left .popover-anchor {
+        flex: 1 1 auto;
+    }
+
+    .doc-switcher-chip {
+        width: 100%;
+        max-width: 100%;
+        height: 34px;
+        padding: 0 var(--space-2);
+        gap: 6px;
+        font-size: var(--text-xs);
+    }
+
+    .topbar .icon-btn,
+    .topbar .ghost-btn {
+        min-width: 34px;
+        width: 34px;
+        height: 34px;
+        min-height: 34px;
+        padding: 0;
+        justify-content: center;
+    }
+
+    .theme-segmented {
+        padding: 2px;
+    }
+
+    .theme-seg-btn {
+        height: 26px;
+        min-width: 24px;
+        padding: 0 5px;
+        font-size: 11px;
+    }
+
+    .topbar .popover-panel,
+    .topbar .menu-panel {
+        position: fixed;
+        top: calc(var(--topbar-height) + 6px);
+        left: 8px;
+        right: 8px;
+        width: auto;
+        min-width: 0;
+        max-width: calc(100vw - 16px);
+    }
+
+    .empty-chat {
+        height: auto;
+        min-height: 220px;
+        justify-content: flex-start;
+        padding: var(--space-4) var(--space-2);
+    }
+
+    .no-doc-banner {
+        flex-wrap: wrap;
+        gap: var(--space-2);
+    }
+
+    .composer-bottom-bar {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .mode-chip-btn {
+        max-width: 160px;
+        padding: 0 var(--space-2);
+    }
+
+    .listbox-panel {
+        max-width: calc(100vw - 32px);
+    }
+
+    .modal-backdrop {
+        padding: var(--space-2);
+    }
+
+    .modal-card {
+        max-height: 92dvh;
+        width: 100%;
+    }
+
+    .workspaces-modal-card,
+    .ws-preview-modal-card {
+        width: 100%;
+    }
+
+    .workspaces-layout {
+        max-height: calc(92dvh - 60px);
+    }
+
+    .ws-sidebar {
+        max-height: 32dvh;
+    }
+
+    .ws-detail-head,
+    .ws-row {
+        flex-wrap: wrap;
+    }
+
+    .viewer-header,
+    .viewer-toolbar {
+        padding: var(--space-2) var(--space-3);
+        flex-wrap: wrap;
+    }
+
     .user-message { max-width: 88%; }
     .sources-list { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 390px) {
+    .brand-mark { display: none; }
 }
 
 @media (prefers-contrast: more) {
