@@ -2824,10 +2824,12 @@ button:active:not(:disabled) {
 .workspaces-layout {
     display: grid;
     grid-template-columns: 275px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     gap: 20px;
-    min-height: 380px;
-    max-height: 72vh;
-    overflow: hidden;
+    flex: 1 1 auto;
+    min-height: 300px;
+    max-height: calc(86dvh - 68px);
+    overflow-y: auto;
 }
 .ws-sidebar {
     border-right: 1px solid var(--color-border);
@@ -2836,6 +2838,7 @@ button:active:not(:disabled) {
     flex-direction: column;
     gap: 12px;
     min-width: 0;
+    min-height: 0;
     overflow-y: auto;
 }
 .ws-inline-form {
@@ -2915,7 +2918,9 @@ button:active:not(:disabled) {
 }
 .ws-detail {
     min-width: 0;
+    min-height: 0;
     padding-right: 4px;
+    padding-bottom: 12px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;

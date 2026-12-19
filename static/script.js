@@ -309,7 +309,7 @@ function togglePopover(panel, trigger) {
 // Toasts, Confirm & Rename Dialogs
 // ============================================================================
 
-function showToast(message, { type = "info", actionLabel = null, onAction = null, duration = 4000 } = {}) {
+function showToast(message, { type = "info", actionLabel = null, onAction = null, duration = 2200 } = {}) {
     const toast = document.createElement("div");
     toast.classList.add("toast");
     toast.setAttribute("role", type === "error" ? "alert" : "status");
@@ -339,6 +339,9 @@ function showToast(message, { type = "info", actionLabel = null, onAction = null
 
     toast.addEventListener("mouseenter", () => clearTimeout(timer));
     toast.addEventListener("mouseleave", () => { timer = setTimeout(dismiss, duration); });
+    toast.addEventListener("click", (e) => {
+        if (!e.target.closest(".toast-action")) dismiss();
+    });
 
     toastContainer.appendChild(toast);
     timer = setTimeout(dismiss, duration);
