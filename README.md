@@ -299,6 +299,18 @@ TRUSTED_PROXY_COUNT=1                               # when behind a load balance
 - Every Gemini generation call logs its token usage (`gemini_usage operation=... prompt_tokens=... output_tokens=... total_tokens=...`), and non-streaming responses include an `X-Gemini-Tokens` header.
 - With `TOKEN_BUDGET_PER_DAY` set, `/ask`, `/ask/stream` and the insights/quiz endpoints return `429` (with `Retry-After`) once a client's tokens for the current UTC day are used up. Usage is charged after each call, so the last request of the day may run slightly over.
 
+### Background PDF ingestion
+
+`POST /upload` queues PDF ingestion and returns `202 Accepted` with a `job_id` and `status_url`, so large or OCR-heavy PDFs no longer block the HTTP request. Poll `GET /jobs/<job_id>` for `status` (`queued`, `processing`, `completed`, or `failed`), `stage`, `progress`, and the resulting `document_id`. The web UI polls automatically, displays live progress, and selects the document when ready.
+
+Without `REDIS_URL`, ingestion runs in an in-process background worker (suitable for a single process). For multi-worker or multi-replica deployments, set `REDIS_URL` and run a dedicated worker alongside the web process:
+
+```bash
+python jobs.py
+```
+
+The worker consumes queued jobs from Redis; job status is stored in Redis for 7 days (`INGEST_JOB_TTL_SECONDS`). If Redis is unavailable, the app falls back to the in-process worker.
+
 ### Persistent PDF storage (optional)
 
 Uploaded PDFs are kept in `PDF_STORAGE_DIR` (default `./data/pdfs`), which is lost when a stateless container restarts. To keep them, point the app at any S3-compatible bucket:

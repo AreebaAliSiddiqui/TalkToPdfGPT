@@ -1,5 +1,6 @@
 import io
 import json
+import time
 import uuid
 from unittest.mock import MagicMock, patch
 
@@ -214,8 +215,17 @@ def test_upload_accepts_uppercase_pdf_and_cleans_up_on_value_error():
             content_type="multipart/form-data",
         )
 
-    assert resp.status_code == 400
-    assert "no extractable text" in resp.get_json()["error"]
+    assert resp.status_code == 202
+    job_id = resp.get_json()["job_id"]
+    deadline = time.time() + 5
+    job = {}
+    while time.time() < deadline:
+        job = client.get(f"/jobs/{job_id}").get_json()
+        if job["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.02)
+    assert job["status"] == "failed"
+    assert "no extractable text" in job["error"]
 
 
 def test_ask_stream_handles_generation_runtime_error_gracefully():
