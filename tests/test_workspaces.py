@@ -207,3 +207,16 @@ def test_shareable_citation_links_are_read_only_and_page_scoped(ws_env):
     assert client.get(f"/api/shared/{token}").status_code == 404
     assert client.get(f"/shared/{token}").status_code == 404
     assert client.get(f"/shared/{token}/page/doc-1/3").status_code == 404
+
+
+def test_workspace_input_validation_and_dpi_clamping(ws_env):
+    client = app.test_client()
+    assert client.post("/workspaces", json={"name": 123}).status_code == 400
+    assert ws_module._parse_dpi("10000") == 300
+    assert ws_module._parse_dpi("10") == 72
+    assert ws_module._parse_dpi("bad") == 150
+    assert ws_module._is_citation_in_messages(
+        [{"sources": [{"document_id": "doc-1", "page_number": "not-an-int"}]}],
+        "doc-1",
+        3,
+    ) is False

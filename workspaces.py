@@ -68,6 +68,21 @@ def _require_workspace_role(workspace_id: str, allowed_roles: set[str]):
     return role, None
 
 
+def _str_field(data, key: str) -> str:
+    if not isinstance(data, dict):
+        return ""
+    val = data.get(key)
+    return val.strip() if isinstance(val, str) else ""
+
+
+def _parse_dpi(raw_dpi: str | None) -> int:
+    try:
+        dpi = int(raw_dpi or "150")
+    except (TypeError, ValueError):
+        dpi = 150
+    return max(72, min(300, dpi))
+
+
 def _is_citation_in_messages(messages: list[dict], document_id: str, page_number: int) -> bool:
     for msg in messages or []:
         for src in (msg.get("sources") or []):
@@ -75,8 +90,11 @@ def _is_citation_in_messages(messages: list[dict], document_id: str, page_number
                 continue
             src_doc = src.get("document_id")
             src_page = src.get("page_number")
-            if src_doc == document_id and int(src_page or -1) == int(page_number):
-                return True
+            try:
+                if src_doc == document_id and int(src_page) == int(page_number):
+                    return True
+            except (TypeError, ValueError):
+                continue
     return False
 
 
@@ -104,7 +122,7 @@ def create_ws():
     if not user_id:
         return jsonify({"error": "User authentication must be enabled for workspaces."}), 400
     data = request.get_json(silent=True) or {}
-    name = (data.get("name") or "").strip() if isinstance(data, dict) else ""
+    name = _str_field(data, "name")
     if not name or len(name) > 120:
         return jsonify({"error": "Workspace name must be 1-120 characters."}), 400
     ws = create_workspace(name, user_id)
@@ -156,11 +174,11 @@ def add_member(workspace_id):
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid JSON body."}), 400
 
-    role = (data.get("role") or "viewer").strip().lower()
+    role = _str_field(data, "role").lower() or "viewer"
     if role not in _VALID_ROLES:
         return jsonify({"error": "Role must be owner, editor, or viewer."}), 400
 
-    identifier = (data.get("username") or data.get("email") or "").strip()
+    identifier = _str_field(data, "username") or _str_field(data, "email")
     if not identifier:
         return jsonify({"error": "Username or email is required."}), 400
 
@@ -205,7 +223,7 @@ def share_document_to_ws(workspace_id):
     if role_err:
         return role_err
     data = request.get_json(silent=True) or {}
-    document_id = (data.get("document_id") or "").strip() if isinstance(data, dict) else ""
+    document_id = _str_field(data, "document_id")
     if not document_id:
         return jsonify({"error": "document_id is required."}), 400
 
@@ -242,10 +260,7 @@ def workspace_document_page(workspace_id, document_id, page_number):
         return jsonify({"error": "Document not found in workspace."}), 404
 
     highlight = request.args.get("highlight", "").strip() or None
-    try:
-        dpi = int(request.args.get("dpi", "150"))
-    except ValueError:
-        dpi = 150
+    dpi = _parse_dpi(request.args.get("dpi"))
     try:
         png_bytes = render_pdf_page_png(document_id, page_number, dpi=dpi, highlight=highlight)
     except (FileNotFoundError, IndexError):
@@ -265,7 +280,7 @@ def share_conversation_to_ws(workspace_id):
     if role_err:
         return role_err
     data = request.get_json(silent=True) or {}
-    conv_id = (data.get("conversation_id") or "").strip() if isinstance(data, dict) else ""
+    conv_id = _str_field(data, "conversation_id")
     if not conv_id:
         return jsonify({"error": "conversation_id is required."}), 400
 
@@ -329,7 +344,11 @@ def create_conv_share_link(conversation_id):
         except (TypeError, ValueError):
             return jsonify({"error": "ttl_seconds must be an integer."}), 400
 
-    link = create_share_link(conversation_id, created_by=owner_id, ttl_seconds=ttl_seconds)
+    try:
+        link = create_share_link(conversation_id, created_by=owner_id, ttl_seconds=ttl_seconds)
+    except Exception:
+        logger.exception("Failed to create share link for conversation %s", conversation_id)
+        return jsonify({"error": "Conversation not found."}), 404
     share_url = url_for("workspaces.view_shared_conversation", token=link["token"], _external=True)
     return jsonify({
         "token": link["token"],
@@ -400,10 +419,7 @@ def shared_cited_page_preview(token, document_id, page_number):
         return jsonify({"error": "Page is not cited in this shared conversation."}), 404
 
     highlight = request.args.get("highlight", "").strip() or None
-    try:
-        dpi = int(request.args.get("dpi", "150"))
-    except ValueError:
-        dpi = 150
+    dpi = _parse_dpi(request.args.get("dpi"))
     try:
         png_bytes = render_pdf_page_png(document_id, page_number, dpi=dpi, highlight=highlight)
     except (FileNotFoundError, IndexError):
