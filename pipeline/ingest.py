@@ -75,8 +75,9 @@ def ingest_pdf(file_path, filename=None, owner_id=None, progress_callback=None):
     display_name = filename or os.path.basename(file_path)
     uploaded_at = datetime.now(timezone.utc).isoformat()
 
-    metadata_list = [
-        {
+    metadata_list = []
+    for chunk in chunks:
+        metadata = {
             "page_number": chunk["page_number"],
             "chunk_number": chunk["chunk_number"],
             "document_id": document_id,
@@ -84,11 +85,9 @@ def ingest_pdf(file_path, filename=None, owner_id=None, progress_callback=None):
             "filename": display_name,
             "uploaded_at": uploaded_at,
         }
-        for chunk in chunks
-    ]
-    if owner_id is not None:
-        for meta in metadata_list:
-            meta["owner_id"] = owner_id
+        if owner_id is not None:
+            metadata["owner_id"] = owner_id
+        metadata_list.append(metadata)
 
     # Persist the PDF first so a storage failure never leaves vectors without a file.
     _report_progress(progress_callback, "saving", 75)

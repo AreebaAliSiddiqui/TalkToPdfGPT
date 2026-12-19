@@ -84,6 +84,92 @@ def init_db() -> bool:
         uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_id TEXT;
+    ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_document_hash_key;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_owner_hash
+        ON documents (COALESCE(owner_id, ''), document_hash);
+    CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id);
+
+    CREATE TABLE IF NOT EXISTS sync_connections (
+        connection_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        account_email TEXT,
+        access_token_encrypted TEXT,
+        refresh_token_encrypted TEXT,
+        token_expires_at TIMESTAMPTZ,
+        scopes TEXT,
+        status TEXT NOT NULL DEFAULT 'connected',
+        last_error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (owner_id, provider)
+    );
+
+    CREATE TABLE IF NOT EXISTS sync_sources (
+        source_id TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL REFERENCES sync_connections(connection_id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ready',
+        last_synced_at TIMESTAMPTZ,
+        last_error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (connection_id, external_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_sources_owner ON sync_sources(owner_id);
+
+    CREATE TABLE IF NOT EXISTS sync_external_files (
+        file_id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL REFERENCES sync_sources(source_id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL,
+        provider_file_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        modified_time TEXT,
+        remote_version TEXT,
+        document_id TEXT,
+        status TEXT NOT NULL DEFAULT 'discovered',
+        last_error TEXT,
+        claim_token TEXT,
+        claim_expires_at TIMESTAMPTZ,
+        last_synced_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (source_id, provider_file_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_files_owner ON sync_external_files(owner_id);
+    CREATE INDEX IF NOT EXISTS idx_sync_files_document ON sync_external_files(document_id);
+
+    CREATE TABLE IF NOT EXISTS sync_runs (
+        run_id TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL REFERENCES sync_connections(connection_id) ON DELETE CASCADE,
+        source_id TEXT NOT NULL REFERENCES sync_sources(source_id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running',
+        discovered INTEGER NOT NULL DEFAULT 0,
+        imported INTEGER NOT NULL DEFAULT 0,
+        updated INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        finished_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_runs_source ON sync_runs(source_id, started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS sync_oauth_states (
+        state_hash TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
     CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY,
         title TEXT,
@@ -218,8 +304,6 @@ def _owner_clause(owner_id: str | None, column: str = "owner_id") -> tuple[str, 
     if owner_id is None:
         return "", ()
     return f" AND {column} = %s", (owner_id,)
-
-
 def db_list_documents(owner_id: str | None = None) -> list[dict]:
     if not is_db_configured():
         return []

@@ -368,6 +368,66 @@ S3_SECRET_ACCESS_KEY=...
 
 Works with AWS S3, Supabase Storage, Cloudflare R2, Backblaze B2, MinIO, and Google Cloud Storage (via `https://storage.googleapis.com` with HMAC keys). With `s3` enabled, the local directory becomes a cache: PDFs are uploaded on ingest, re-downloaded on demand for page previews after a restart, and deleted from the bucket together with their vectors on `DELETE /documents/<id>`.
 
+### Cloud Sync (Google Drive)
+
+The **Cloud Sync** panel in the sidebar connects a Google Drive account with read-only OAuth access, lets you choose a Drive folder, and imports its PDFs into the existing ingestion pipeline. Only `application/pdf` files directly inside the selected folder are processed; subfolders are not traversed. Dropbox and Notion are not implemented yet.
+
+Google Cloud setup:
+
+1. Enable the Google Drive API in a Google Cloud project.
+2. Create an OAuth 2.0 **Web application** client and add this authorized redirect URI:
+   `http://localhost:5000/sync/google_drive/callback` (replace with your deployed origin).
+3. Set the server environment variables:
+
+```env
+GOOGLE_OAUTH_CLIENT_ID=<web client id>
+GOOGLE_OAUTH_CLIENT_SECRET=<web client secret>
+GOOGLE_OAUTH_REDIRECT_URI=http://localhost:5000/sync/google_drive/callback
+SYNC_TOKEN_ENCRYPTION_KEY=<Fernet key>
+DATABASE_URL=postgresql://...
+```
+
+Generate a Fernet key once with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and keep it secret. If `SYNC_TOKEN_ENCRYPTION_KEY` is omitted, tokens are encrypted with a key derived from `FLASK_SECRET_KEY` and a warning is logged; set an explicit key in production and do not rotate it while connections exist (otherwise users must reconnect). OAuth access and refresh tokens are encrypted at rest and are never returned by the API or written to logs.
+
+Sync behavior:
+
+- OAuth state is single-use, expires after `SYNC_OAUTH_STATE_TTL_SECONDS`, and is bound to the initiating owner. The app requests only `https://www.googleapis.com/auth/drive.readonly`.
+- Use the **Cloud Sync** panel to connect, pick a folder, and click **Sync now**. `POST /sync/sources/<source_id>/run` performs an immediate sync in the request.
+- Files are tracked by Drive file ID, MD5 checksum (falling back to modified time/size if Drive omits it), and local `document_id`. Unchanged files are skipped; changed files are re-ingested and the mapping is updated. Old document versions are left in the library rather than deleted automatically.
+- Concurrent syncs for the same source use per-file database claims (`SYNC_CLAIM_TTL_SECONDS`) so a file is not downloaded twice. Transient Drive/download failures are retried (`SYNC_HTTP_ATTEMPTS`, `SYNC_FILE_ATTEMPTS`, `SYNC_RETRY_BACKOFF_SECONDS`).
+- If a user deletes an imported document locally, its sync mapping is cleared and the next sync imports it again if it still exists in Drive. Removing a synced folder or disconnecting the account keeps already imported documents. Disconnecting revokes the Google token when possible and deletes the stored tokens.
+- If Google revokes or expires the connection, the connection is marked `needs_reauth`; use **Reconnect Google Drive**. A failed sync records counts and the error on the source and its latest run.
+- Uploaded PDFs are subject to `SYNC_MAX_FILE_BYTES` (default 10 MB), and downloads are validated as PDFs before ingestion.
+
+For scheduled syncs, run the polling worker (no webhooks):
+
+```bash
+python -m cloud_sync.worker --once          # one pass over due sources
+python -m cloud_sync.worker                 # loop, polling every SYNC_WORKER_POLL_SECONDS (default 60)
+python -m cloud_sync.worker --force --once  # ignore SYNC_INTERVAL_SECONDS for this pass
+```
+
+Sources become due after `SYNC_INTERVAL_SECONDS` (default 900). Set `DATABASE_URL` when running the web app and worker as separate processes so they share connections, sources, and run history; without it, Cloud Sync state is process-local memory intended only for local single-process development. Cloud sync tables are created by `init_db()` alongside the existing schema.
+
+Cloud Sync API endpoints (all under `/sync`, protected by `API_AUTH_TOKEN` when configured; the OAuth callback is exempt and secured by single-use state):
+
+```text
+GET    /sync/providers
+POST   /sync/<provider>/connect
+GET    /sync/<provider>/callback
+GET    /sync/connections
+DELETE /sync/connections/<connection_id>
+GET    /sync/connections/<connection_id>/folders
+POST   /sync/connections/<connection_id>/sources      {"folder_id": "..."}
+GET    /sync/sources
+GET    /sync/sources/<source_id>                      files + recent runs
+DELETE /sync/sources/<source_id>
+POST   /sync/sources/<source_id>/run
+GET    /sync/sources/<source_id>/runs
+```
+
+Sync data is owner-scoped. On `main` without a per-user authentication module, the owner defaults to `local`; a future `auth.current_owner_id()` integration is used when available, and `SYNC_ALLOW_OWNER_OVERRIDE=1` enables an `X-Sync-Owner-Id` header for local testing only. Do not enable the override in production.
+
 ## Current Status
 
 ### Application Development

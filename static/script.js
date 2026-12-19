@@ -182,6 +182,19 @@ const renameForm = $("rename-form");
 const renameInput = $("rename-input");
 const renameCancelBtn = $("rename-cancel-btn");
 const closeRenameModal = $("close-rename-modal");
+const cloudSyncOpenBtn = $("cloud-sync-open-btn");
+const cloudSyncModal = $("cloud-sync-modal");
+const closeCloudSyncModal = $("close-cloud-sync-modal");
+const cloudSyncMessage = $("cloud-sync-message");
+const cloudConnectBtn = $("cloud-connect-btn");
+const cloudConfigHint = $("cloud-config-hint");
+const cloudConnectionsList = $("cloud-connections-list");
+const cloudFolderSection = $("cloud-folder-section");
+const cloudFolderSelect = $("cloud-folder-select");
+const cloudAddFolderBtn = $("cloud-add-folder-btn");
+const cloudFolderEmpty = $("cloud-folder-empty");
+const cloudSourcesList = $("cloud-sources-list");
+const cloudRefreshBtn = $("cloud-refresh-btn");
 const toastContainer = $("toast-container");
 
 // ============================================================================
@@ -2597,6 +2610,342 @@ clearChatBtn.addEventListener("click", () => {
 });
 
 // ============================================================================
+// Cloud Sync (Google Drive)
+// ============================================================================
+
+const cloudSyncState = {
+    providers: [],
+    connections: [],
+    sources: [],
+    activeConnectionId: null,
+};
+
+const CLOUD_SYNC_ERROR_REASONS = {
+    authorization_denied: "Google Drive authorization was cancelled or denied.",
+    invalid_state: "The Google Drive connection request expired. Please try again.",
+    configuration_required: "Google Drive is not configured on the server yet.",
+    provider_unavailable: "Google Drive is temporarily unavailable. Please try again.",
+    unsupported_provider: "This cloud provider is not supported.",
+    authentication_required: "Please sign in again before connecting cloud storage.",
+    unexpected_error: "Something went wrong while connecting Google Drive.",
+};
+
+function cloudSyncEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+}
+
+function setCloudSyncMessage(text, isError = false) {
+    if (!text) {
+        cloudSyncMessage.textContent = "";
+        cloudSyncMessage.hidden = true;
+        cloudSyncMessage.classList.remove("cloud-sync-message-error");
+        return;
+    }
+    cloudSyncMessage.textContent = text;
+    cloudSyncMessage.hidden = false;
+    cloudSyncMessage.classList.toggle("cloud-sync-message-error", Boolean(isError));
+}
+
+async function cloudSyncFetch(url, options = {}) {
+    let response;
+    try {
+        response = await fetch(url, options);
+    } catch {
+        throw new Error("Unable to reach the server. Check your connection and try again.");
+    }
+    let payload = null;
+    try {
+        payload = await response.json();
+    } catch {
+        payload = null;
+    }
+    if (!response.ok) {
+        const error = new Error(payload?.error || "Cloud sync request failed.");
+        error.code = payload?.code || "";
+        error.status = response.status;
+        throw error;
+    }
+    return payload || {};
+}
+
+function formatCloudSyncTime(value) {
+    if (!value) return "Never";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleString();
+}
+
+function renderCloudSyncConnections() {
+    cloudConnectionsList.replaceChildren();
+    if (!cloudSyncState.connections.length) {
+        cloudConnectionsList.appendChild(cloudSyncEl(
+            "p", "cloud-sync-empty", "No Google Drive account is connected yet."
+        ));
+        return;
+    }
+    cloudSyncState.connections.forEach((connection) => {
+        const item = cloudSyncEl("div", "cloud-sync-item");
+        const info = cloudSyncEl("div", "cloud-sync-item-main");
+        info.appendChild(cloudSyncEl(
+            "strong", "cloud-sync-item-title",
+            connection.account_email || "Google Drive account"
+        ));
+        const statusText = connection.status === "connected"
+            ? "Connected"
+            : "Reconnect required";
+        info.appendChild(cloudSyncEl(
+            "span",
+            `cloud-sync-status ${connection.status === "connected" ? "is-ok" : "is-warn"}`,
+            statusText
+        ));
+        if (connection.last_error) {
+            info.appendChild(cloudSyncEl("p", "cloud-sync-hint", connection.last_error));
+        }
+        item.appendChild(info);
+
+        const actions = cloudSyncEl("div", "cloud-sync-item-actions");
+        const removeBtn = cloudSyncEl("button", "text-link-btn is-danger", "Disconnect");
+        removeBtn.type = "button";
+        removeBtn.addEventListener("click", () => {
+            openConfirm(
+                "Disconnect this Google Drive account? Stored access is revoked and synced folders are removed from Cloud Sync. Imported documents stay in your library.",
+                async () => {
+                    try {
+                        removeBtn.disabled = true;
+                        await cloudSyncFetch(`/sync/connections/${encodeURIComponent(connection.connection_id)}`, {
+                            method: "DELETE",
+                        });
+                        await loadCloudSync();
+                        setCloudSyncMessage("Google Drive disconnected.");
+                    } catch (error) {
+                        setCloudSyncMessage(error.message, true);
+                    }
+                },
+                removeBtn
+            );
+        });
+        actions.appendChild(removeBtn);
+        item.appendChild(actions);
+        cloudConnectionsList.appendChild(item);
+    });
+}
+
+function renderCloudSyncSources() {
+    cloudSourcesList.replaceChildren();
+    if (!cloudSyncState.sources.length) {
+        cloudSourcesList.appendChild(cloudSyncEl(
+            "p", "cloud-sync-empty", "No folders are synced yet. Connect Google Drive and add a folder."
+        ));
+        return;
+    }
+    cloudSyncState.sources.forEach((source) => {
+        const item = cloudSyncEl("div", "cloud-sync-item cloud-sync-source-item");
+        const info = cloudSyncEl("div", "cloud-sync-item-main");
+        const titleRow = cloudSyncEl("div", "cloud-sync-title-row");
+        titleRow.appendChild(cloudSyncEl("strong", "cloud-sync-item-title", source.name));
+        const isHealthy = source.status === "ready";
+        titleRow.appendChild(cloudSyncEl(
+            "span",
+            `cloud-sync-status ${isHealthy ? "is-ok" : "is-warn"}`,
+            source.status === "syncing" ? "Syncing" : isHealthy ? "Synced" : "Needs attention"
+        ));
+        info.appendChild(titleRow);
+        if (source.account_email) {
+            info.appendChild(cloudSyncEl("span", "cloud-sync-hint", source.account_email));
+        }
+        info.appendChild(cloudSyncEl(
+            "span",
+            "cloud-sync-meta",
+            `${source.synced_files} of ${source.tracked_files} PDFs synced` +
+                (source.failed_files ? ` · ${source.failed_files} failed` : "") +
+                ` · Last sync: ${formatCloudSyncTime(source.last_synced_at)}`
+        ));
+        if (source.last_error) {
+            info.appendChild(cloudSyncEl("p", "cloud-sync-error", source.last_error));
+        }
+        item.appendChild(info);
+
+        const actions = cloudSyncEl("div", "cloud-sync-item-actions");
+        const syncBtn = cloudSyncEl("button", "secondary-button", "Sync now");
+        syncBtn.type = "button";
+        syncBtn.addEventListener("click", async () => {
+            syncBtn.disabled = true;
+            syncBtn.textContent = "Syncing…";
+            try {
+                const data = await cloudSyncFetch(`/sync/sources/${encodeURIComponent(source.source_id)}/run`, {
+                    method: "POST",
+                });
+                const run = data.run || {};
+                let message = run.status === "success"
+                    ? `Sync complete: ${run.imported || 0} new, ${run.updated || 0} updated, ${run.skipped || 0} unchanged.`
+                    : `Sync ${run.status || "finished"}: ${run.imported || 0} new, ${run.updated || 0} updated, ${run.skipped || 0} unchanged, ${run.failed || 0} failed.`;
+                if (run.error) message += ` ${run.error}`;
+                await loadCloudSync();
+                setCloudSyncMessage(message, run.status !== "success");
+            } catch (error) {
+                await loadCloudSync().catch(() => {});
+                setCloudSyncMessage(error.message, true);
+            }
+        });
+        actions.appendChild(syncBtn);
+
+        const removeBtn = cloudSyncEl("button", "text-link-btn is-danger", "Remove");
+        removeBtn.type = "button";
+        removeBtn.addEventListener("click", () => {
+            openConfirm(
+                `Stop syncing “${source.name}”? Imported documents stay in your library.`,
+                async () => {
+                    try {
+                        removeBtn.disabled = true;
+                        await cloudSyncFetch(`/sync/sources/${encodeURIComponent(source.source_id)}`, {
+                            method: "DELETE",
+                        });
+                        await loadCloudSync();
+                        setCloudSyncMessage("Folder removed from Cloud Sync.");
+                    } catch (error) {
+                        setCloudSyncMessage(error.message, true);
+                    }
+                },
+                removeBtn
+            );
+        });
+        actions.appendChild(removeBtn);
+        item.appendChild(actions);
+        cloudSourcesList.appendChild(item);
+    });
+}
+
+async function loadCloudSyncFolders(connectionId) {
+    cloudFolderSection.hidden = !connectionId;
+    cloudFolderEmpty.hidden = true;
+    cloudFolderSelect.replaceChildren();
+    cloudAddFolderBtn.disabled = true;
+    if (!connectionId) return;
+    try {
+        const data = await cloudSyncFetch(`/sync/connections/${encodeURIComponent(connectionId)}/folders`);
+        const folders = Array.isArray(data.folders) ? data.folders : [];
+        folders.forEach((folder) => {
+            const option = document.createElement("option");
+            option.value = folder.id;
+            option.textContent = folder.name || "Untitled folder";
+            cloudFolderSelect.appendChild(option);
+        });
+        cloudFolderEmpty.hidden = folders.length > 0;
+        cloudFolderSelect.disabled = folders.length === 0;
+        cloudAddFolderBtn.disabled = folders.length === 0;
+    } catch (error) {
+        cloudFolderSection.hidden = true;
+        setCloudSyncMessage(error.message, true);
+    }
+}
+
+async function loadCloudSync() {
+    setCloudSyncMessage("");
+    try {
+        const [providersPayload, connectionsPayload, sourcesPayload] = await Promise.all([
+            cloudSyncFetch("/sync/providers"),
+            cloudSyncFetch("/sync/connections"),
+            cloudSyncFetch("/sync/sources"),
+        ]);
+        cloudSyncState.providers = providersPayload.providers || [];
+        cloudSyncState.connections = connectionsPayload.connections || [];
+        cloudSyncState.sources = sourcesPayload.sources || [];
+    } catch (error) {
+        renderCloudSyncConnections();
+        renderCloudSyncSources();
+        setCloudSyncMessage(error.message, true);
+        return false;
+    }
+
+    const provider = cloudSyncState.providers.find((item) => item.name === "google_drive");
+    const configured = Boolean(provider?.configured);
+    cloudConnectBtn.hidden = !configured;
+    cloudConfigHint.hidden = configured;
+    if (!configured) {
+        const missing = provider?.missing_configuration || [];
+        cloudConfigHint.textContent = missing.length
+            ? `Server setup required: set ${missing.join(" and ")}.`
+            : "Google Drive sync is not configured on the server.";
+    }
+    const hasConnection = cloudSyncState.connections.length > 0;
+    cloudConnectBtn.textContent = hasConnection ? "Reconnect Google Drive" : "Connect Google Drive";
+
+    renderCloudSyncConnections();
+    renderCloudSyncSources();
+
+    const active = cloudSyncState.connections.find((item) => item.status === "connected");
+    cloudSyncState.activeConnectionId = active ? active.connection_id : null;
+    await loadCloudSyncFolders(cloudSyncState.activeConnectionId);
+    return true;
+}
+
+cloudSyncOpenBtn.addEventListener("click", () => {
+    openLayer(cloudSyncModal, { trigger: cloudSyncOpenBtn, isModal: true });
+    loadCloudSync();
+});
+closeCloudSyncModal.addEventListener("click", () => closeLayer(cloudSyncModal));
+cloudSyncModal.addEventListener("click", (event) => {
+    if (event.target === cloudSyncModal) closeLayer(cloudSyncModal);
+});
+cloudRefreshBtn.addEventListener("click", () => loadCloudSync());
+
+cloudConnectBtn.addEventListener("click", async () => {
+    cloudConnectBtn.disabled = true;
+    try {
+        const data = await cloudSyncFetch("/sync/google_drive/connect", { method: "POST" });
+        if (typeof data.authorization_url === "string" && data.authorization_url.startsWith("https://")) {
+            window.location.assign(data.authorization_url);
+            return;
+        }
+        throw new Error("The server returned an invalid authorization URL.");
+    } catch (error) {
+        setCloudSyncMessage(error.message, true);
+        cloudConnectBtn.disabled = false;
+    }
+});
+
+cloudAddFolderBtn.addEventListener("click", async () => {
+    const connectionId = cloudSyncState.activeConnectionId;
+    const folderId = cloudFolderSelect.value;
+    if (!connectionId || !folderId) return;
+    cloudAddFolderBtn.disabled = true;
+    try {
+        await cloudSyncFetch(`/sync/connections/${encodeURIComponent(connectionId)}/sources`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ folder_id: folderId }),
+        });
+        await loadCloudSync();
+        setCloudSyncMessage("Folder added. Use Sync now to import its PDFs.");
+    } catch (error) {
+        setCloudSyncMessage(error.message, true);
+        cloudAddFolderBtn.disabled = false;
+    }
+});
+
+function handleCloudSyncRedirect() {
+    const params = new URLSearchParams(window.location.search);
+    const sync = params.get("sync");
+    if (!sync) return;
+    const provider = params.get("provider");
+    const reason = params.get("reason");
+    window.history.replaceState({}, "", window.location.pathname + window.location.hash);
+    openLayer(cloudSyncModal, { trigger: cloudSyncOpenBtn, isModal: true });
+    loadCloudSync().then((loaded) => {
+        if (!loaded) return;
+        if (sync === "connected") {
+            const label = provider === "google_drive" ? "Google Drive" : "Cloud storage";
+            setCloudSyncMessage(`${label} connected. Choose a folder to start syncing.`);
+        } else {
+            setCloudSyncMessage(CLOUD_SYNC_ERROR_REASONS[reason] || "Cloud storage connection failed.", true);
+        }
+    });
+}
+
+// ============================================================================
 // Offline & Readiness Banners
 // ============================================================================
 
@@ -2630,3 +2979,4 @@ loadConversations();
 renderEmptyChat();
 updateSendButtonState();
 checkReadiness();
+handleCloudSyncRedirect();

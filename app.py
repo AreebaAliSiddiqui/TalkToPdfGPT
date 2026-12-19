@@ -29,6 +29,8 @@ from auth import (
     resolve_current_user,
     start_signup,
 )
+from cloud_sync.routes import cloud_sync_bp
+from cloud_sync.store import get_sync_store
 from config import (
     API_AUTH_TOKEN,
     AUTH_ENABLED,
@@ -102,6 +104,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
+app.register_blueprint(cloud_sync_bp)
 app.secret_key = FLASK_SECRET_KEY
 app.config["MAX_CONTENT_LENGTH"] = MAX_PDF_SIZE_BYTES
 app.config["TEMPLATES_AUTO_RELOAD"] = True
@@ -150,8 +153,9 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF."
 
-_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations", "/jobs")
+_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations", "/jobs", "/sync")
 _RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream", "/auth/login", "/auth/register")
+_SYNC_CALLBACK_RE = re.compile(r"^/sync/[a-z0-9_]+/callback$")
 _GENERATION_PATH_RE = re.compile(r"^/(ask|ask/stream|documents/[^/]+/(insights|quiz))$")
 # Verification emails are a spam vector, so sign-ups and resends that send email
 # share a much tighter per-IP limit.
@@ -189,7 +193,8 @@ def _before_request():
     g.request_start = time.monotonic()
     g.client_key = _client_key()
 
-    if request.path.startswith(_PROTECTED_PREFIXES):
+    is_oauth_callback = _SYNC_CALLBACK_RE.fullmatch(request.path) is not None
+    if request.path.startswith(_PROTECTED_PREFIXES) and not is_oauth_callback:
         if is_auth_enabled():
             if not is_db_configured():
                 return jsonify({"error": "User authentication requires DATABASE_URL."}), 503
@@ -677,6 +682,11 @@ def remove_document(document_id):
     except Exception:
         logger.exception("Failed to delete document %s", document_id)
         return jsonify({"error": "Unable to delete document."}), 500
+
+    try:
+        get_sync_store().clear_document_mapping(document_id)
+    except Exception:
+        logger.warning("Failed to clear cloud sync mapping for document %s", document_id, exc_info=True)
 
     if not deleted:
         return jsonify({"error": "Document not found"}), 404
