@@ -196,6 +196,21 @@ def init_db() -> bool:
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS usage_events (
+        id BIGSERIAL PRIMARY KEY,
+        owner_id TEXT,
+        question TEXT NOT NULL,
+        normalized_question TEXT NOT NULL,
+        answered BOOLEAN NOT NULL DEFAULT TRUE,
+        groundedness_level TEXT,
+        groundedness_score INTEGER,
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        cached BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_usage_events_owner_created ON usage_events(owner_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_usage_events_owner_answered ON usage_events(owner_id, answered);
+
     CREATE TABLE IF NOT EXISTS api_keys (
         id TEXT PRIMARY KEY,
         key_hash TEXT UNIQUE NOT NULL,
@@ -1378,3 +1393,183 @@ def filter_owned_documents(document_ids: list[str], owner_id: str | None) -> lis
                     (clean_docs, owner_id),
                 )
             return [row[0] for row in cur.fetchall()]
+
+
+# ------------------------------------------------------------------
+# Usage metering & analytics dashboard (#39 non-billing scope)
+# ------------------------------------------------------------------
+
+def record_query_usage(
+    owner_id: str | None,
+    question: str,
+    answered: bool = True,
+    groundedness: dict | None = None,
+    tokens_used: int = 0,
+    cached: bool = False,
+) -> None:
+    """Persist one query metering event in PostgreSQL without failing the request on DB error."""
+    if not is_db_configured() or not question or not question.strip():
+        return
+    _ensure_schema()
+    clean_q = question.strip()
+    norm_q = " ".join(clean_q.lower().split())[:300]
+    level = groundedness.get("level") if isinstance(groundedness, dict) else None
+    raw_score = groundedness.get("score") if isinstance(groundedness, dict) else None
+    try:
+        score = int(raw_score) if raw_score is not None else None
+    except (TypeError, ValueError):
+        score = None
+    try:
+        tokens = max(0, int(tokens_used or 0))
+    except (TypeError, ValueError):
+        tokens = 0
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO usage_events (
+                        owner_id, question, normalized_question, answered,
+                        groundedness_level, groundedness_score, tokens_used, cached
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (owner_id, clean_q[:500], norm_q, bool(answered), level, score, tokens, bool(cached)),
+                )
+    except Exception:
+        logger.warning("Failed to record query usage event", exc_info=True)
+
+
+def get_usage_analytics(owner_id: str | None = None, days: int = 30) -> dict:
+    """Return query volume, top questions, unanswered gaps, and document/token totals."""
+    days = max(1, min(90, int(days or 30)))
+    empty = {
+        "days": days,
+        "summary": {
+            "total_queries": 0,
+            "answered_queries": 0,
+            "unanswered_queries": 0,
+            "total_tokens": 0,
+            "cached_hits": 0,
+            "total_documents": 0,
+            "total_pages": 0,
+            "total_chunks": 0,
+        },
+        "daily_volume": [],
+        "top_questions": [],
+        "unanswered_gaps": [],
+    }
+    if not is_db_configured():
+        return empty
+    _ensure_schema()
+
+    owner_filter = "WHERE owner_id IS NOT DISTINCT FROM %s" if owner_id is not None else ""
+    owner_and = "AND owner_id IS NOT DISTINCT FROM %s" if owner_id is not None else ""
+    owner_params = (owner_id,) if owner_id is not None else ()
+
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                f"""
+                SELECT
+                    COUNT(*)::int AS total_queries,
+                    COUNT(*) FILTER (WHERE answered)::int AS answered_queries,
+                    COUNT(*) FILTER (WHERE NOT answered)::int AS unanswered_queries,
+                    COALESCE(SUM(tokens_used), 0)::bigint AS total_tokens,
+                    COUNT(*) FILTER (WHERE cached)::int AS cached_hits
+                FROM usage_events
+                WHERE created_at >= NOW() - make_interval(days => %s)
+                {owner_and}
+                """,
+                (days, *owner_params),
+            )
+            q_row = dict(cur.fetchone() or {})
+
+            cur.execute(
+                f"""
+                SELECT
+                    COUNT(*)::int AS total_documents,
+                    COALESCE(SUM(page_count), 0)::int AS total_pages,
+                    COALESCE(SUM(chunk_count), 0)::int AS total_chunks
+                FROM documents
+                {owner_filter}
+                """,
+                owner_params,
+            )
+            d_row = dict(cur.fetchone() or {})
+
+            cur.execute(
+                f"""
+                SELECT
+                    TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+                    COUNT(*)::int AS queries,
+                    COUNT(*) FILTER (WHERE NOT answered)::int AS unanswered
+                FROM usage_events
+                WHERE created_at >= NOW() - make_interval(days => %s)
+                {owner_and}
+                GROUP BY 1
+                ORDER BY 1 ASC
+                """,
+                (days, *owner_params),
+            )
+            daily = [dict(r) for r in cur.fetchall()]
+
+            cur.execute(
+                f"""
+                SELECT
+                    MIN(question) AS question,
+                    COUNT(*)::int AS count,
+                    COUNT(*) FILTER (WHERE answered)::int AS answered_count
+                FROM usage_events
+                WHERE created_at >= NOW() - make_interval(days => %s)
+                {owner_and}
+                GROUP BY normalized_question
+                ORDER BY count DESC
+                LIMIT 10
+                """,
+                (days, *owner_params),
+            )
+            top_q = [dict(r) for r in cur.fetchall()]
+
+            cur.execute(
+                f"""
+                SELECT
+                    MIN(question) AS question,
+                    COUNT(*)::int AS count,
+                    MAX(created_at) AS last_asked_at
+                FROM usage_events
+                WHERE created_at >= NOW() - make_interval(days => %s)
+                  AND (NOT answered OR groundedness_level = 'Low')
+                {owner_and}
+                GROUP BY normalized_question
+                ORDER BY count DESC, last_asked_at DESC
+                LIMIT 10
+                """,
+                (days, *owner_params),
+            )
+            gaps = [
+                {
+                    "question": r["question"],
+                    "count": r["count"],
+                    "last_asked_at": r["last_asked_at"].isoformat() if r.get("last_asked_at") else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+    return {
+        "days": days,
+        "summary": {
+            "total_queries": int(q_row.get("total_queries") or 0),
+            "answered_queries": int(q_row.get("answered_queries") or 0),
+            "unanswered_queries": int(q_row.get("unanswered_queries") or 0),
+            "total_tokens": int(q_row.get("total_tokens") or 0),
+            "cached_hits": int(q_row.get("cached_hits") or 0),
+            "total_documents": int(d_row.get("total_documents") or 0),
+            "total_pages": int(d_row.get("total_pages") or 0),
+            "total_chunks": int(d_row.get("total_chunks") or 0),
+        },
+        "daily_volume": daily,
+        "top_questions": top_q,
+        "unanswered_gaps": gaps,
+    }

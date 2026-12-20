@@ -29,6 +29,7 @@ from auth import (
     resolve_current_user,
     start_signup,
 )
+from analytics import analytics_bp
 from cloud_sync.routes import cloud_sync_bp
 from widget import widget_bp
 from workspaces import workspaces_bp
@@ -69,6 +70,7 @@ from db.database import (
     get_conversation_messages,
     is_db_configured,
     list_conversations,
+    record_query_usage,
     save_cached_insights,
     save_cached_qa,
     save_message,
@@ -115,6 +117,7 @@ logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 app.register_blueprint(cloud_sync_bp)
+app.register_blueprint(analytics_bp)
 app.register_blueprint(widget_bp)
 app.register_blueprint(workspaces_bp)
 app.secret_key = FLASK_SECRET_KEY
@@ -172,7 +175,7 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF."
 
-_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations", "/jobs", "/sync", "/api-keys", "/workspaces")
+_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations", "/jobs", "/sync", "/api-keys", "/workspaces", "/analytics")
 _RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream", "/auth/login", "/auth/register")
 _SYNC_CALLBACK_RE = re.compile(r"^/sync/[a-z0-9_]+/callback$")
 _GENERATION_PATH_RE = re.compile(r"^/(ask|ask/stream|documents/[^/]+/(insights|quiz))$")
@@ -1046,7 +1049,17 @@ def get_ingest_job(job_id):
     return jsonify(job)
 
 
-def _persist_turn(data, question, answer, sources=None, groundedness=None):
+def _persist_turn(data, question, answer, sources=None, groundedness=None, cached=False):
+    tokens_used = getattr(g, "gemini_tokens", 0) if has_request_context() else 0
+    if is_db_configured():
+        record_query_usage(
+            owner_id=current_owner_id(),
+            question=question,
+            answered=(answer != NO_ANSWER_MESSAGE),
+            groundedness=groundedness,
+            tokens_used=tokens_used,
+            cached=cached,
+        )
     if not is_db_configured():
         return None
     conv_id = ensure_conversation(

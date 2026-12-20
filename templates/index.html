@@ -15,7 +15,7 @@
             document.documentElement.setAttribute("data-theme-pref", pref);
         })();
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='26') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='30') }}">
 </head>
 <body>
 <a class="skip-link" href="#question">Skip to chat</a>
@@ -125,6 +125,13 @@
                     <button type="button" id="export-print-btn" class="menu-item" role="menuitem">Print / Save as PDF</button>
                 </div>
             </div>
+
+            <button type="button" id="analytics-btn" class="ghost-btn" title="Query volume, unanswered gaps, and token usage" aria-haspopup="dialog">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
+                </svg>
+                <span class="btn-label">Analytics</span>
+            </button>
 
             <button type="button" id="api-keys-btn" class="ghost-btn" title="Manage scoped API keys and embeddable docs widget" aria-haspopup="dialog">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -716,9 +723,29 @@
     </div>
 </div>
 
+<!-- Usage Analytics Modal -->
+<div id="analytics-modal" class="modal-backdrop" hidden>
+    <div class="modal-card analytics-modal-card" role="dialog" aria-modal="true" aria-labelledby="analytics-modal-title">
+        <div class="modal-header">
+            <h3 id="analytics-modal-title">Usage Analytics</h3>
+            <div class="analytics-header-actions">
+                <select id="analytics-days-select" class="analytics-select" aria-label="Time range">
+                    <option value="7">Last 7 days</option>
+                    <option value="30" selected>Last 30 days</option>
+                    <option value="90">Last 90 days</option>
+                </select>
+                <button type="button" id="close-analytics-modal" class="icon-close-btn" aria-label="Close">×</button>
+            </div>
+        </div>
+        <div id="analytics-body" class="modal-body analytics-body">
+            <p class="analytics-muted">Loading analytics...</p>
+        </div>
+    </div>
+</div>
+
 <!-- Toast Region -->
 <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-<script src="{{ url_for('static', filename='script.js', v='26') }}"></script>
+<script src="{{ url_for('static', filename='script.js', v='30') }}"></script>
 </body>
 </html>
