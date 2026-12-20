@@ -3153,6 +3153,148 @@ async function checkReadiness() {
 }
 
 // ============================================================================
+// API Keys & Embeddable Widget UI (#35)
+// ============================================================================
+
+const apiKeysBtn = $("api-keys-btn");
+const apiKeysModal = $("api-keys-modal");
+const closeApiKeysModalBtn = $("close-api-keys-modal");
+const apiKeyCreateForm = $("api-key-create-form");
+const apiKeyNameInput = $("api-key-name-input");
+const apiKeyCreatedBox = $("api-key-created-box");
+const apiKeySnippetOutput = $("api-key-snippet-output");
+const apiKeyCopySnippetBtn = $("api-key-copy-snippet");
+const apiKeyPreviewWidgetBtn = $("api-key-preview-widget");
+const apiKeysListEl = $("api-keys-list");
+
+let lastCreatedWidgetKey = null;
+
+async function refreshApiKeysList() {
+    if (!apiKeysListEl) return;
+    apiKeysListEl.innerHTML = '<p class="api-keys-muted">Loading API keys...</p>';
+    try {
+        const res = await fetch("/api-keys");
+        const data = await res.json();
+        const items = data.api_keys || [];
+        apiKeysListEl.innerHTML = "";
+        if (!items.length) {
+            apiKeysListEl.innerHTML = '<p class="api-keys-muted">No API keys created yet.</p>';
+            return;
+        }
+        items.forEach((k) => {
+            const row = document.createElement("div");
+            row.className = "api-key-row";
+            const meta = document.createElement("div");
+            meta.className = "api-key-meta";
+            const title = document.createElement("strong");
+            title.textContent = `${k.name} (${k.key_prefix}...)`;
+            const sub = document.createElement("span");
+            sub.className = "api-key-sub";
+            const docCount = Array.isArray(k.document_ids) ? k.document_ids.length : 0;
+            const status = k.revoked_at ? "Revoked" : "Active";
+            sub.textContent = `${status} · ${docCount} doc(s) · ${k.requests_count || 0} requests`;
+            meta.appendChild(title);
+            meta.appendChild(sub);
+            row.appendChild(meta);
+
+            if (!k.revoked_at) {
+                const revBtn = document.createElement("button");
+                revBtn.type = "button";
+                revBtn.className = "secondary-button";
+                revBtn.textContent = "Revoke";
+                revBtn.addEventListener("click", async () => {
+                    const r = await fetch(`/api-keys/${encodeURIComponent(k.id)}`, { method: "DELETE" });
+                    if (r.ok) {
+                        showToast("API key revoked.");
+                        await refreshApiKeysList();
+                    } else {
+                        showToast("Could not revoke API key.", { type: "error" });
+                    }
+                });
+                row.appendChild(revBtn);
+            }
+            apiKeysListEl.appendChild(row);
+        });
+    } catch {
+        showToast("Failed to load API keys.", { type: "error" });
+    }
+}
+
+if (apiKeysBtn && apiKeysModal) {
+    apiKeysBtn.addEventListener("click", async () => {
+        apiKeyCreatedBox.hidden = true;
+        apiKeysModal.hidden = false;
+        openLayer(apiKeysModal, { trigger: apiKeysBtn, isModal: true, onClose: () => { apiKeysModal.hidden = true; } });
+        await refreshApiKeysList();
+    });
+}
+if (closeApiKeysModalBtn && apiKeysModal) {
+    closeApiKeysModalBtn.addEventListener("click", () => closeLayer(apiKeysModal));
+    apiKeysModal.addEventListener("click", (e) => { if (e.target === apiKeysModal) closeLayer(apiKeysModal); });
+}
+if (apiKeyCreateForm) {
+    apiKeyCreateForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const name = apiKeyNameInput.value.trim();
+        if (!name) return;
+        const docIds = [...selectedDocumentIds];
+        if (!docIds.length) {
+            showToast("Select at least one PDF in the sidebar first.", { type: "error" });
+            return;
+        }
+        const submitBtn = apiKeyCreateForm.querySelector('button[type="submit"]');
+        if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Generating..."; }
+        try {
+            const r = await fetch("/api-keys", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name, document_ids: docIds }),
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) {
+                showToast(j.error || "Could not create API key.", { type: "error" });
+                return;
+            }
+            lastCreatedWidgetKey = j.api_key.api_key;
+            apiKeyNameInput.value = "";
+            apiKeySnippetOutput.value = `<script src="${window.location.origin}/widget.js" data-api-key="${lastCreatedWidgetKey}" data-title="Ask our Docs"><\/script>`;
+            apiKeyCreatedBox.hidden = false;
+            showToast("Scoped API key created.");
+            await refreshApiKeysList();
+        } finally {
+            if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Generate Key"; }
+        }
+    });
+}
+if (apiKeyCopySnippetBtn) {
+    apiKeyCopySnippetBtn.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(apiKeySnippetOutput.value);
+            showToast("Embed snippet copied.");
+        } catch {
+            apiKeySnippetOutput.select();
+            document.execCommand("copy");
+            showToast("Snippet copied.");
+        }
+    });
+}
+if (apiKeyPreviewWidgetBtn) {
+    apiKeyPreviewWidgetBtn.addEventListener("click", () => {
+        if (!lastCreatedWidgetKey) return;
+        const existing = document.getElementById("talktopdf-widget-root");
+        if (existing) existing.remove();
+        const s = document.createElement("script");
+        s.src = `${window.location.origin}/widget.js?ts=${Date.now()}`;
+        s.setAttribute("data-api-key", lastCreatedWidgetKey);
+        s.setAttribute("data-title", "Ask our Docs");
+        s.setAttribute("data-theme", document.documentElement.getAttribute("data-theme") || "auto");
+        document.body.appendChild(s);
+        closeLayer(apiKeysModal);
+        showToast("Widget loaded at bottom-right!");
+    });
+}
+
+// ============================================================================
 // Team Workspaces & Shareable Citation Links UI (#36)
 // ============================================================================
 

@@ -196,6 +196,20 @@ def init_db() -> bool:
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS api_keys (
+        id TEXT PRIMARY KEY,
+        key_hash TEXT UNIQUE NOT NULL,
+        key_prefix TEXT NOT NULL,
+        name TEXT NOT NULL,
+        owner_id TEXT,
+        document_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        requests_count BIGINT NOT NULL DEFAULT 0,
+        last_used_at TIMESTAMPTZ,
+        revoked_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_api_keys_owner ON api_keys(owner_id);
+
     CREATE TABLE IF NOT EXISTS workspaces (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -1239,3 +1253,128 @@ def document_belongs_to_owner(document_id: str, owner_id: str | None) -> bool:
                     (document_id, owner_id),
                 )
             return cur.fetchone() is not None
+
+
+# ------------------------------------------------------------------
+# Scoped API keys & metering (#35)
+# ------------------------------------------------------------------
+
+def hash_api_key(raw_key: str) -> str:
+    return hashlib.sha256((raw_key or "").encode("utf-8")).hexdigest()
+
+
+def create_scoped_api_key(name: str, document_ids: list[str], owner_id: str | None = None) -> dict:
+    import secrets
+
+    if not is_db_configured():
+        raise RuntimeError("Database is not configured.")
+    _ensure_schema()
+    key_id = str(uuid.uuid4())
+    raw_key = f"sk-{secrets.token_urlsafe(32)}"
+    key_hash = hash_api_key(raw_key)
+    key_prefix = raw_key[:10]
+    clean_docs = sorted({str(d).strip() for d in (document_ids or []) if isinstance(d, str) and d.strip()})
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO api_keys (id, key_hash, key_prefix, name, owner_id, document_ids)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb)
+                """,
+                (key_id, key_hash, key_prefix, name, owner_id, json.dumps(clean_docs)),
+            )
+    return {
+        "id": key_id,
+        "api_key": raw_key,
+        "key_prefix": key_prefix,
+        "name": name,
+        "document_ids": clean_docs,
+        "requests_count": 0,
+    }
+
+
+def list_scoped_api_keys(owner_id: str | None = None) -> list[dict]:
+    if not is_db_configured():
+        return []
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if owner_id is None:
+                cur.execute(
+                    """
+                    SELECT id, key_prefix, name, document_ids, requests_count, last_used_at, revoked_at, created_at
+                    FROM api_keys
+                    ORDER BY created_at DESC
+                    """
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, key_prefix, name, document_ids, requests_count, last_used_at, revoked_at, created_at
+                    FROM api_keys
+                    WHERE owner_id = %s
+                    ORDER BY created_at DESC
+                    """,
+                    (owner_id,),
+                )
+            return [dict(row) for row in cur.fetchall()]
+
+
+def revoke_scoped_api_key(key_id: str, owner_id: str | None = None) -> bool:
+    if not is_db_configured() or not key_id:
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if owner_id is None:
+                cur.execute(
+                    "UPDATE api_keys SET revoked_at = NOW() WHERE id = %s AND revoked_at IS NULL",
+                    (key_id,),
+                )
+            else:
+                cur.execute(
+                    "UPDATE api_keys SET revoked_at = NOW() WHERE id = %s AND owner_id = %s AND revoked_at IS NULL",
+                    (key_id, owner_id),
+                )
+            return cur.rowcount > 0
+
+
+def resolve_and_meter_api_key(raw_key: str) -> dict | None:
+    """Validate a scoped sk-... API key, increment requests_count, and return its metadata."""
+    if not is_db_configured() or not raw_key or not raw_key.startswith("sk-"):
+        return None
+    _ensure_schema()
+    key_hash = hash_api_key(raw_key)
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                UPDATE api_keys
+                SET requests_count = requests_count + 1,
+                    last_used_at = NOW()
+                WHERE key_hash = %s
+                  AND revoked_at IS NULL
+                RETURNING id, key_prefix, name, owner_id, document_ids, requests_count
+                """,
+                (key_hash,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def filter_owned_documents(document_ids: list[str], owner_id: str | None) -> list[str]:
+    """Return subset of document_ids that exist (and belong to owner_id if provided)."""
+    clean_docs = sorted({str(d).strip() for d in (document_ids or []) if isinstance(d, str) and d.strip()})
+    if not is_db_configured() or not clean_docs:
+        return []
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if owner_id is None:
+                cur.execute("SELECT document_id FROM documents WHERE document_id = ANY(%s)", (clean_docs,))
+            else:
+                cur.execute(
+                    "SELECT document_id FROM documents WHERE document_id = ANY(%s) AND owner_id = %s",
+                    (clean_docs, owner_id),
+                )
+            return [row[0] for row in cur.fetchall()]

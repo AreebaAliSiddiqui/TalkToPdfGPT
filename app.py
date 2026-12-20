@@ -30,6 +30,7 @@ from auth import (
     start_signup,
 )
 from cloud_sync.routes import cloud_sync_bp
+from widget import widget_bp
 from workspaces import workspaces_bp
 from cloud_sync.store import get_sync_store
 from config import (
@@ -114,6 +115,7 @@ logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 app.register_blueprint(cloud_sync_bp)
+app.register_blueprint(widget_bp)
 app.register_blueprint(workspaces_bp)
 app.secret_key = FLASK_SECRET_KEY
 app.config["MAX_CONTENT_LENGTH"] = MAX_PDF_SIZE_BYTES
@@ -170,7 +172,7 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 NO_ANSWER_MESSAGE = "Your question doesn't seem to be answered by the active PDF."
 
-_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations", "/jobs", "/sync", "/workspaces")
+_PROTECTED_PREFIXES = ("/upload", "/ask", "/documents", "/conversations", "/jobs", "/sync", "/api-keys", "/workspaces")
 _RATE_LIMITED_PATHS = ("/upload", "/ask", "/ask/stream", "/auth/login", "/auth/register")
 _SYNC_CALLBACK_RE = re.compile(r"^/sync/[a-z0-9_]+/callback$")
 _GENERATION_PATH_RE = re.compile(r"^/(ask|ask/stream|documents/[^/]+/(insights|quiz))$")

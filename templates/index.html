@@ -15,7 +15,7 @@
             document.documentElement.setAttribute("data-theme-pref", pref);
         })();
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='22') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='26') }}">
 </head>
 <body>
 <a class="skip-link" href="#question">Skip to chat</a>
@@ -125,6 +125,13 @@
                     <button type="button" id="export-print-btn" class="menu-item" role="menuitem">Print / Save as PDF</button>
                 </div>
             </div>
+
+            <button type="button" id="api-keys-btn" class="ghost-btn" title="Manage scoped API keys and embeddable docs widget" aria-haspopup="dialog">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+                </svg>
+                <span class="btn-label">API &amp; Widget</span>
+            </button>
 
             {% if auth_enabled and current_user %}
             <!-- Workspaces -->
@@ -683,9 +690,35 @@
     </div>
 </div>
 
+<!-- API Keys & Embeddable Widget Modal -->
+<div id="api-keys-modal" class="modal-backdrop" hidden>
+    <div class="modal-card api-keys-modal-card" role="dialog" aria-modal="true" aria-labelledby="api-keys-modal-title">
+        <div class="modal-header">
+            <h3 id="api-keys-modal-title">API Keys &amp; Embeddable Widget</h3>
+            <button type="button" id="close-api-keys-modal" class="icon-close-btn" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body api-keys-body">
+            <p class="api-keys-muted">Generate a scoped <code>sk-...</code> key for the currently selected PDF(s) and embed the floating assistant on any page.</p>
+            <form id="api-key-create-form" class="api-keys-form">
+                <input type="text" id="api-key-name-input" class="rename-input" placeholder="Key name (e.g. Docs Site)" maxlength="100" required>
+                <button type="submit" class="primary-button">Generate Key</button>
+            </form>
+            <div id="api-key-created-box" class="api-key-created-box" hidden>
+                <strong>Save this key &amp; embed snippet (shown once):</strong>
+                <textarea id="api-key-snippet-output" class="api-key-snippet" rows="3" readonly></textarea>
+                <div class="confirm-actions">
+                    <button type="button" id="api-key-copy-snippet" class="secondary-button">Copy snippet</button>
+                    <button type="button" id="api-key-preview-widget" class="primary-button">Preview widget here</button>
+                </div>
+            </div>
+            <div id="api-keys-list" class="api-keys-list"></div>
+        </div>
+    </div>
+</div>
+
 <!-- Toast Region -->
 <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-<script src="{{ url_for('static', filename='script.js', v='22') }}"></script>
+<script src="{{ url_for('static', filename='script.js', v='26') }}"></script>
 </body>
 </html>
