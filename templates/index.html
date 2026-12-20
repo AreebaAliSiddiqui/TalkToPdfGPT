@@ -6,6 +6,7 @@
     <meta name="color-scheme" content="light dark">
     <meta name="theme-color" content="#FAFAFA" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#09090B" media="(prefers-color-scheme: dark)">
+    <meta name="description" content="Talk to PDF — upload PDFs and ask grounded questions with Hybrid RAG, citations, and live page previews.">
     <title>Talk to PDF</title>
     <script>
         (function () {
@@ -154,7 +155,14 @@
             <!-- Signed-in user -->
             <div class="user-chip" title="Signed in as {{ current_user.username }}">
                 <span class="user-chip-name">{{ current_user.username }}</span>
-                <button type="button" id="logout-btn" class="ghost-btn" aria-label="Sign out">Sign out</button>
+                <button type="button" id="logout-btn" class="ghost-btn" aria-label="Sign out" title="Sign out ({{ current_user.username }})">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+                        <polyline points="16 17 21 12 16 7"/>
+                        <line x1="21" y1="12" x2="9" y2="12"/>
+                    </svg>
+                    <span class="btn-label">Sign out</span>
+                </button>
             </div>
             {% endif %}
 
@@ -178,6 +186,11 @@
                 </button>
                 <div id="header-more-menu" class="menu-panel" role="menu" hidden>
                     <button type="button" id="clear-chat" class="menu-item menu-item-danger" role="menuitem">Clear conversation</button>
+                    {% if auth_enabled and current_user %}
+                    <div class="menu-divider mobile-auth-menu-item" aria-hidden="true"></div>
+                    <div class="menu-user-meta mobile-auth-menu-item">Signed in as <strong>{{ current_user.username }}</strong></div>
+                    <button type="button" id="mobile-logout-btn" class="menu-item mobile-auth-menu-item" role="menuitem">Sign out</button>
+                    {% endif %}
                 </div>
             </div>
 

@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="light dark">
+    <meta name="description" content="Sign in or create an account in Talk to PDF to upload PDFs and ask grounded questions with Hybrid RAG.">
     <title>Sign in · Talk to PDF</title>
     <script>
         (function () {
@@ -37,11 +38,12 @@
         </div>
 
         <div class="auth-tabs" role="tablist" aria-label="Account">
-            <button type="button" role="tab" id="tab-login" class="auth-tab" aria-selected="true" aria-controls="auth-form">Sign in</button>
-            <button type="button" role="tab" id="tab-register" class="auth-tab" aria-selected="false" aria-controls="auth-form" tabindex="-1">Create account</button>
+            <button type="button" role="tab" id="tab-login" class="auth-tab" aria-selected="true" aria-controls="auth-tabpanel">Sign in</button>
+            <button type="button" role="tab" id="tab-register" class="auth-tab" aria-selected="false" aria-controls="auth-tabpanel" tabindex="-1">Create account</button>
         </div>
 
-        <form id="auth-form" class="auth-form" role="tabpanel" aria-labelledby="tab-login" novalidate>
+        <div id="auth-tabpanel" role="tabpanel" aria-labelledby="tab-login">
+        <form id="auth-form" class="auth-form" novalidate>
             <div class="auth-field">
                 <label for="auth-username" id="username-label">Username or email</label>
                 <input type="text" id="auth-username" name="username" autocomplete="username"
@@ -116,6 +118,7 @@
                 <span id="auth-submit-text">Sign in</span>
             </button>
         </form>
+        </div>
 
         <p class="auth-footnote">Your documents and chats are visible only to your account.</p>
     </section>
@@ -174,7 +177,8 @@
         submitText.textContent = isLogin ? "Sign in" : "Create account";
         document.title = (isLogin ? "Sign in" : "Create account") + " · Talk to PDF";
         password.setAttribute("autocomplete", isLogin ? "current-password" : "new-password");
-        form.setAttribute("aria-labelledby", isLogin ? "tab-login" : "tab-register");
+        var tabpanel = document.getElementById("auth-tabpanel");
+        if (tabpanel) tabpanel.setAttribute("aria-labelledby", isLogin ? "tab-login" : "tab-register");
 
         Object.keys(tabs).forEach(function (key) {
             var active = key === mode;

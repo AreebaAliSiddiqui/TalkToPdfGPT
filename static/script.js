@@ -13,11 +13,13 @@
         return resp;
     };
     document.addEventListener("DOMContentLoaded", () => {
-        const logoutBtn = document.getElementById("logout-btn");
-        if (!logoutBtn) return;
-        logoutBtn.addEventListener("click", async () => {
-            try { await nativeFetch("/auth/logout", { method: "POST" }); } catch {}
-            window.location.assign("/login");
+        const logoutBtns = document.querySelectorAll("#logout-btn, #mobile-logout-btn");
+        if (!logoutBtns.length) return;
+        logoutBtns.forEach((btn) => {
+            btn.addEventListener("click", async () => {
+                try { await nativeFetch("/auth/logout", { method: "POST" }); } catch {}
+                window.location.assign("/login");
+            });
         });
     });
 })();
