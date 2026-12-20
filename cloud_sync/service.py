@@ -61,10 +61,20 @@ def complete_connection(provider_name, owner_id, state, code, error=None):
 
     provider = get_provider(provider_name)
     tokens = provider.exchange_code(code, record["redirect_uri"])
-    account_email = provider.get_account_email(tokens.access_token)
+    if tokens.provider_account_id is not None or tokens.account_label is not None:
+        account_label = tokens.account_label or tokens.provider_account_id or ""
+    else:
+        account_label = provider.get_account_email(tokens.access_token)
 
     existing = store.get_connection_by_provider(owner_id, provider_name)
-    if existing and existing.get("account_email") != account_email:
+    same_account = False
+    if existing:
+        existing_provider_account = existing.get("provider_account_id")
+        if tokens.provider_account_id is not None:
+            same_account = existing_provider_account == tokens.provider_account_id
+        elif existing_provider_account is None:
+            same_account = existing.get("account_email") == account_label
+    if existing and not same_account:
         try:
             provider.revoke(
                 access_token=decrypt_token(existing.get("access_token_encrypted")),
@@ -86,22 +96,28 @@ def complete_connection(provider_name, owner_id, state, code, error=None):
             refresh_encrypted,
             tokens.expires_at,
             scopes=tokens.scopes,
+            account_email=account_label,
+            provider_account_id=tokens.provider_account_id,
         )
         connection_id = existing["connection_id"]
     else:
         connection_id = store.create_connection(
             owner_id=owner_id,
             provider=provider_name,
-            account_email=account_email,
+            account_email=account_label,
             access_token_encrypted=access_encrypted,
             refresh_token_encrypted=refresh_encrypted,
             token_expires_at=tokens.expires_at,
             scopes=tokens.scopes,
+            provider_account_id=tokens.provider_account_id,
         )
-    return store.get_connection(connection_id, owner_id)
+    connection = store.get_connection(connection_id, owner_id)
+    if connection is not None:
+        connection["account_label"] = account_label
+    return connection
 
 
-def get_valid_access_token(connection, force_refresh=False):
+def get_valid_access_token(connection, force_refresh=False, failed_access_token=None):
     store = get_sync_store()
     provider = get_provider(connection["provider"])
     if connection.get("status") == "needs_reauth":
@@ -110,34 +126,72 @@ def get_valid_access_token(connection, force_refresh=False):
     expires_at = _expires_at(connection.get("token_expires_at"))
     now = utcnow()
     access_token = decrypt_token(connection.get("access_token_encrypted"))
-    if access_token and expires_at and expires_at > now + timedelta(seconds=60) and not force_refresh:
+    if access_token and (expires_at is None or expires_at > now + timedelta(seconds=60)) and not force_refresh:
         return access_token
 
-    refresh_token = decrypt_token(connection.get("refresh_token_encrypted"))
-    if not refresh_token:
-        store.update_connection_status(
-            connection["connection_id"], "needs_reauth", "Reconnect to restore cloud storage access."
-        )
-        raise ProviderAuthError("Cloud storage access expired. Reconnect this account.")
+    expected_access = failed_access_token if failed_access_token is not None else access_token
+    auth_error = None
+    result_token = None
+    with store.lock_connection(connection["connection_id"]) as locked:
+        current = locked.connection
+        if not current:
+            auth_error = ProviderAuthError("Cloud storage access expired. Reconnect this account.")
+        elif current.get("status") == "needs_reauth":
+            auth_error = ProviderAuthError("Cloud storage access expired. Reconnect this account.")
+        else:
+            current_access = decrypt_token(current.get("access_token_encrypted"))
+            if current_access and current_access != expected_access:
+                result_token = current_access
+            else:
+                refresh_token = decrypt_token(current.get("refresh_token_encrypted"))
+                if not refresh_token:
+                    locked.update_status(
+                        "needs_reauth", "Reconnect to restore cloud storage access."
+                    )
+                    auth_error = ProviderAuthError("Cloud storage access expired. Reconnect this account.")
+                else:
+                    try:
+                        refreshed = provider.refresh_access_token(refresh_token)
+                    except ProviderAuthError as exc:
+                        locked.update_status("needs_reauth", str(exc))
+                        auth_error = exc
+                    except ProviderError:
+                        raise
+                    else:
+                        new_access = encrypt_token(refreshed.access_token)
+                        new_refresh = (
+                            encrypt_token(refreshed.refresh_token)
+                            if refreshed.refresh_token
+                            else current.get("refresh_token_encrypted")
+                        )
+                        locked.update_tokens(
+                            new_access,
+                            new_refresh,
+                            refreshed.expires_at,
+                            scopes=refreshed.scopes or current.get("scopes"),
+                        )
+                        result_token = refreshed.access_token
 
+    if auth_error is not None:
+        raise auth_error
+    return result_token
+
+
+def _call_with_refresh(provider_call, connection):
+    access_token = get_valid_access_token(connection)
     try:
-        refreshed = provider.refresh_access_token(refresh_token)
-    except ProviderAuthError as exc:
-        store.update_connection_status(connection["connection_id"], "needs_reauth", str(exc))
-        raise
-    except ProviderError:
-        raise
-
-    new_access = encrypt_token(refreshed.access_token)
-    new_refresh = encrypt_token(refreshed.refresh_token) if refreshed.refresh_token else connection.get("refresh_token_encrypted")
-    store.update_connection_tokens(
-        connection["connection_id"],
-        new_access,
-        new_refresh,
-        refreshed.expires_at,
-        scopes=refreshed.scopes or connection.get("scopes"),
-    )
-    return refreshed.access_token
+        return provider_call(access_token)
+    except ProviderAuthError:
+        refreshed_token = get_valid_access_token(
+            connection, force_refresh=True, failed_access_token=access_token
+        )
+        try:
+            return provider_call(refreshed_token)
+        except ProviderAuthError as exc:
+            get_sync_store().update_connection_status(
+                connection["connection_id"], "needs_reauth", str(exc)
+            )
+            raise
 
 
 def list_folders(connection_id, owner_id):
@@ -146,8 +200,7 @@ def list_folders(connection_id, owner_id):
     if not connection:
         return None
     provider = get_provider(connection["provider"])
-    access_token = get_valid_access_token(connection)
-    folders = provider.list_folders(access_token)
+    folders = _call_with_refresh(provider.list_folders, connection)
     return [{"id": folder.id, "name": folder.name} for folder in folders]
 
 
@@ -157,8 +210,7 @@ def add_source(owner_id, connection_id, folder_id):
     if not connection:
         return None
     provider = get_provider(connection["provider"])
-    access_token = get_valid_access_token(connection)
-    folders = provider.list_folders(access_token)
+    folders = _call_with_refresh(provider.list_folders, connection)
     matched = next((folder for folder in folders if folder.id == folder_id), None)
     if matched is None:
         raise ProviderNotFoundError("Folder was not found or is not accessible.")

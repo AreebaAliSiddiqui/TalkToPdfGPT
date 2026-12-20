@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import threading
 import uuid
@@ -19,8 +20,9 @@ TIMESTAMP_FIELDS = {
     "updated_at",
 }
 CONNECTION_COLUMNS = (
-    "connection_id, owner_id, provider, account_email, access_token_encrypted, "
-    "refresh_token_encrypted, token_expires_at, scopes, status, last_error, created_at, updated_at"
+    "connection_id, owner_id, provider, account_email, provider_account_id, "
+    "access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes, status, "
+    "last_error, created_at, updated_at"
 )
 SOURCE_COLUMNS = (
     "s.source_id, s.connection_id, s.owner_id, s.provider, s.external_id, s.name, "
@@ -72,6 +74,8 @@ def _public_connection(row):
         "connection_id": row["connection_id"],
         "provider": row["provider"],
         "account_email": row.get("account_email"),
+        "account_label": row.get("account_email"),
+        "provider_account_id": row.get("provider_account_id"),
         "status": row["status"],
         "last_error": row.get("last_error"),
         "created_at": row.get("created_at"),
@@ -82,6 +86,25 @@ def _public_connection(row):
 def _sanitize_error(message):
     text = " ".join(str(message or "").split())
     return text[:500] if text else None
+
+
+class _LockedConnection:
+    def __init__(self, connection, update_tokens, update_status):
+        self.connection = connection
+        self._update_tokens = update_tokens
+        self._update_status = update_status
+
+    def update_tokens(
+        self, access_token_encrypted, refresh_token_encrypted,
+        token_expires_at, scopes=None,
+    ):
+        return self._update_tokens(
+            access_token_encrypted, refresh_token_encrypted,
+            token_expires_at, scopes,
+        )
+
+    def update_status(self, status, last_error=None):
+        return self._update_status(status, last_error)
 
 
 class MemorySyncStore:
@@ -123,9 +146,27 @@ class MemorySyncStore:
                     return dict(row)
         return None
 
+    @contextmanager
+    def lock_connection(self, connection_id):
+        with self._lock:
+            row = self._connections.get(connection_id)
+            current = dict(row) if row else None
+
+            def update_tokens(access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes):
+                return self.update_connection_tokens(
+                    connection_id, access_token_encrypted, refresh_token_encrypted,
+                    token_expires_at, scopes=scopes,
+                )
+
+            def update_status(status, last_error=None):
+                return self.update_connection_status(connection_id, status, last_error)
+
+            yield _LockedConnection(current, update_tokens, update_status)
+
     def create_connection(
         self, owner_id, provider, account_email, access_token_encrypted,
         refresh_token_encrypted, token_expires_at, scopes, status="connected",
+        provider_account_id=None,
     ):
         now = utcnow().isoformat()
         with self._lock:
@@ -133,6 +174,7 @@ class MemorySyncStore:
                 if row["owner_id"] == owner_id and row["provider"] == provider:
                     row.update({
                         "account_email": account_email,
+                        "provider_account_id": provider_account_id,
                         "access_token_encrypted": access_token_encrypted,
                         "refresh_token_encrypted": refresh_token_encrypted,
                         "token_expires_at": _iso(token_expires_at),
@@ -148,6 +190,7 @@ class MemorySyncStore:
                 "owner_id": owner_id,
                 "provider": provider,
                 "account_email": account_email,
+                "provider_account_id": provider_account_id,
                 "access_token_encrypted": access_token_encrypted,
                 "refresh_token_encrypted": refresh_token_encrypted,
                 "token_expires_at": _iso(token_expires_at),
@@ -161,7 +204,7 @@ class MemorySyncStore:
 
     def update_connection_tokens(
         self, connection_id, access_token_encrypted, refresh_token_encrypted,
-        token_expires_at, scopes=None,
+        token_expires_at, scopes=None, account_email=None, provider_account_id=None,
     ):
         with self._lock:
             row = self._connections.get(connection_id)
@@ -173,6 +216,10 @@ class MemorySyncStore:
             row["token_expires_at"] = _iso(token_expires_at)
             if scopes is not None:
                 row["scopes"] = scopes
+            if account_email is not None:
+                row["account_email"] = account_email
+            if provider_account_id is not None:
+                row["provider_account_id"] = provider_account_id
             row["status"] = "connected"
             row["last_error"] = None
             row["updated_at"] = utcnow().isoformat()
@@ -517,18 +564,62 @@ class PostgresSyncStore:
                 )
                 return _normalize(cur.fetchone())
 
+    @contextmanager
+    def lock_connection(self, connection_id):
+        _ensure_schema()
+        with get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    f"SELECT {CONNECTION_COLUMNS} FROM sync_connections "
+                    "WHERE connection_id = %s FOR UPDATE",
+                    (connection_id,),
+                )
+                current = _normalize(cur.fetchone())
+
+            def update_tokens(access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes):
+                sql = """
+                UPDATE sync_connections SET
+                    access_token_encrypted = %s,
+                    refresh_token_encrypted = COALESCE(%s, refresh_token_encrypted),
+                    token_expires_at = %s,
+                    scopes = COALESCE(%s, scopes),
+                    status = 'connected',
+                    last_error = NULL,
+                    updated_at = NOW()
+                WHERE connection_id = %s
+                """
+                with conn.cursor() as cur:
+                    cur.execute(sql, (
+                        access_token_encrypted, refresh_token_encrypted,
+                        token_expires_at, scopes, connection_id,
+                    ))
+                    return cur.rowcount > 0
+
+            def update_status(status, last_error=None):
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE sync_connections SET status = %s, last_error = %s, updated_at = NOW() "
+                        "WHERE connection_id = %s",
+                        (status, _sanitize_error(last_error), connection_id),
+                    )
+                    return cur.rowcount > 0
+
+            yield _LockedConnection(current, update_tokens, update_status)
+
     def create_connection(
         self, owner_id, provider, account_email, access_token_encrypted,
         refresh_token_encrypted, token_expires_at, scopes, status="connected",
+        provider_account_id=None,
     ):
         _ensure_schema()
         sql = f"""
         INSERT INTO sync_connections (
-            connection_id, owner_id, provider, account_email,
+            connection_id, owner_id, provider, account_email, provider_account_id,
             access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes, status
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (owner_id, provider) DO UPDATE SET
             account_email = EXCLUDED.account_email,
+            provider_account_id = EXCLUDED.provider_account_id,
             access_token_encrypted = EXCLUDED.access_token_encrypted,
             refresh_token_encrypted = EXCLUDED.refresh_token_encrypted,
             token_expires_at = EXCLUDED.token_expires_at,
@@ -542,13 +633,14 @@ class PostgresSyncStore:
             with conn.cursor() as cur:
                 cur.execute(sql, (
                     str(uuid.uuid4()), owner_id, provider, account_email,
-                    access_token_encrypted, refresh_token_encrypted, token_expires_at, scopes, status,
+                    provider_account_id, access_token_encrypted, refresh_token_encrypted,
+                    token_expires_at, scopes, status,
                 ))
                 return cur.fetchone()[0]
 
     def update_connection_tokens(
         self, connection_id, access_token_encrypted, refresh_token_encrypted,
-        token_expires_at, scopes=None,
+        token_expires_at, scopes=None, account_email=None, provider_account_id=None,
     ):
         _ensure_schema()
         sql = """
@@ -557,6 +649,8 @@ class PostgresSyncStore:
             refresh_token_encrypted = COALESCE(%s, refresh_token_encrypted),
             token_expires_at = %s,
             scopes = COALESCE(%s, scopes),
+            account_email = COALESCE(%s, account_email),
+            provider_account_id = COALESCE(%s, provider_account_id),
             status = 'connected',
             last_error = NULL,
             updated_at = NOW()
@@ -566,7 +660,8 @@ class PostgresSyncStore:
             with conn.cursor() as cur:
                 cur.execute(sql, (
                     access_token_encrypted, refresh_token_encrypted,
-                    token_expires_at, scopes, connection_id,
+                    token_expires_at, scopes, account_email, provider_account_id,
+                    connection_id,
                 ))
                 return cur.rowcount > 0
 

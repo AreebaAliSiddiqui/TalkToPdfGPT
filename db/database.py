@@ -95,6 +95,7 @@ def init_db() -> bool:
         owner_id TEXT NOT NULL,
         provider TEXT NOT NULL,
         account_email TEXT,
+        provider_account_id TEXT,
         access_token_encrypted TEXT,
         refresh_token_encrypted TEXT,
         token_expires_at TIMESTAMPTZ,
@@ -105,6 +106,7 @@ def init_db() -> bool:
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (owner_id, provider)
     );
+    ALTER TABLE sync_connections ADD COLUMN IF NOT EXISTS provider_account_id TEXT;
 
     CREATE TABLE IF NOT EXISTS sync_sources (
         source_id TEXT PRIMARY KEY,
@@ -208,6 +210,64 @@ def init_db() -> bool:
     );
     CREATE INDEX IF NOT EXISTS idx_usage_events_owner_created ON usage_events(owner_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_usage_events_owner_answered ON usage_events(owner_id, answered);
+
+    CREATE TABLE IF NOT EXISTS api_keys (
+        id TEXT PRIMARY KEY,
+        key_hash TEXT UNIQUE NOT NULL,
+        key_prefix TEXT NOT NULL,
+        name TEXT NOT NULL,
+        owner_id TEXT,
+        document_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        requests_count BIGINT NOT NULL DEFAULT 0,
+        last_used_at TIMESTAMPTZ,
+        revoked_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_api_keys_owner ON api_keys(owner_id);
+
+    CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_members (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
+        added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (workspace_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_workspace_members_user ON workspace_members(user_id);
+
+    CREATE TABLE IF NOT EXISTS workspace_documents (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+        added_by TEXT NOT NULL,
+        added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (workspace_id, document_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_workspace_documents_doc ON workspace_documents(document_id);
+
+    CREATE TABLE IF NOT EXISTS workspace_conversations (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        added_by TEXT NOT NULL,
+        added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (workspace_id, conversation_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_workspace_conversations_conv ON workspace_conversations(conversation_id);
+
+    CREATE TABLE IF NOT EXISTS share_links (
+        token_hash TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        created_by TEXT,
+        expires_at TIMESTAMPTZ,
+        revoked_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_share_links_conv ON share_links(conversation_id);
 
     CREATE TABLE IF NOT EXISTS qa_cache (
         cache_key TEXT PRIMARY KEY,
@@ -857,6 +917,482 @@ def bump_user_token_version(user_id: str) -> None:
                 "UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = %s",
                 (user_id,),
             )
+
+
+# ------------------------------------------------------------------
+# Team workspaces, shared collections & shareable citation links
+# ------------------------------------------------------------------
+
+def hash_share_token(token: str) -> str:
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+def create_workspace(name: str, owner_user_id: str) -> dict:
+    if not is_db_configured():
+        raise RuntimeError("Database is not configured.")
+    _ensure_schema()
+    ws_id = str(uuid.uuid4())
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO workspaces (id, name, created_by) VALUES (%s, %s, %s)",
+                (ws_id, name, owner_user_id),
+            )
+            cur.execute(
+                "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (%s, %s, 'owner')",
+                (ws_id, owner_user_id),
+            )
+    return {"id": ws_id, "name": name, "created_by": owner_user_id, "role": "owner"}
+
+
+def list_workspaces_for_user(user_id: str) -> list[dict]:
+    if not is_db_configured() or not user_id:
+        return []
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT w.id, w.name, w.created_by, w.created_at, wm.role
+                FROM workspaces w
+                JOIN workspace_members wm ON wm.workspace_id = w.id
+                WHERE wm.user_id = %s
+                ORDER BY w.created_at DESC
+                """,
+                (user_id,),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+
+def get_workspace(workspace_id: str) -> dict | None:
+    if not is_db_configured() or not workspace_id:
+        return None
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, name, created_by, created_at FROM workspaces WHERE id = %s", (workspace_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def delete_workspace(workspace_id: str) -> bool:
+    if not is_db_configured() or not workspace_id:
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM workspaces WHERE id = %s", (workspace_id,))
+            return cur.rowcount > 0
+
+
+def get_workspace_member_role(workspace_id: str, user_id: str) -> str | None:
+    if not is_db_configured() or not workspace_id or not user_id:
+        return None
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT role FROM workspace_members WHERE workspace_id = %s AND user_id = %s",
+                (workspace_id, user_id),
+            )
+            row = cur.fetchone()
+            return row[0] if row else None
+
+
+def list_workspace_members(workspace_id: str) -> list[dict]:
+    if not is_db_configured() or not workspace_id:
+        return []
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT u.id AS user_id, u.username, u.email, wm.role, wm.added_at
+                FROM workspace_members wm
+                JOIN users u ON u.id = wm.user_id
+                WHERE wm.workspace_id = %s
+                ORDER BY wm.added_at ASC
+                """,
+                (workspace_id,),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+
+def upsert_workspace_member(workspace_id: str, user_id: str, role: str) -> dict:
+    if not is_db_configured():
+        raise RuntimeError("Database is not configured.")
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO workspace_members (workspace_id, user_id, role)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role
+                """,
+                (workspace_id, user_id, role),
+            )
+    return {"workspace_id": workspace_id, "user_id": user_id, "role": role}
+
+
+def count_workspace_owners(workspace_id: str) -> int:
+    if not is_db_configured() or not workspace_id:
+        return 0
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM workspace_members WHERE workspace_id = %s AND role = 'owner'",
+                (workspace_id,),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else 0
+
+
+def remove_workspace_member(workspace_id: str, user_id: str) -> bool:
+    if not is_db_configured() or not workspace_id or not user_id:
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM workspace_members WHERE workspace_id = %s AND user_id = %s",
+                (workspace_id, user_id),
+            )
+            return cur.rowcount > 0
+
+
+def add_workspace_document(workspace_id: str, document_id: str, added_by: str) -> None:
+    if not is_db_configured():
+        raise RuntimeError("Database is not configured.")
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO workspace_documents (workspace_id, document_id, added_by)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (workspace_id, document_id) DO NOTHING
+                """,
+                (workspace_id, document_id, added_by),
+            )
+
+
+def remove_workspace_document(workspace_id: str, document_id: str) -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM workspace_documents WHERE workspace_id = %s AND document_id = %s",
+                (workspace_id, document_id),
+            )
+            return cur.rowcount > 0
+
+
+def list_workspace_documents(workspace_id: str) -> list[dict]:
+    if not is_db_configured() or not workspace_id:
+        return []
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT d.document_id, d.filename, d.page_count, d.chunk_count, d.uploaded_at, wd.added_by, wd.added_at
+                FROM workspace_documents wd
+                JOIN documents d ON d.document_id = wd.document_id
+                WHERE wd.workspace_id = %s
+                ORDER BY wd.added_at DESC
+                """,
+                (workspace_id,),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+
+def workspace_has_document(workspace_id: str, document_id: str) -> bool:
+    if not is_db_configured() or not workspace_id or not document_id:
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM workspace_documents WHERE workspace_id = %s AND document_id = %s",
+                (workspace_id, document_id),
+            )
+            return cur.fetchone() is not None
+
+
+def add_workspace_conversation(workspace_id: str, conversation_id: str, added_by: str) -> None:
+    if not is_db_configured():
+        raise RuntimeError("Database is not configured.")
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO workspace_conversations (workspace_id, conversation_id, added_by)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (workspace_id, conversation_id) DO NOTHING
+                """,
+                (workspace_id, conversation_id, added_by),
+            )
+
+
+def remove_workspace_conversation(workspace_id: str, conversation_id: str) -> bool:
+    if not is_db_configured():
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM workspace_conversations WHERE workspace_id = %s AND conversation_id = %s",
+                (workspace_id, conversation_id),
+            )
+            return cur.rowcount > 0
+
+
+def list_workspace_conversations(workspace_id: str) -> list[dict]:
+    if not is_db_configured() or not workspace_id:
+        return []
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT c.id, c.title, c.created_at, c.updated_at, wc.added_by, wc.added_at
+                FROM workspace_conversations wc
+                JOIN conversations c ON c.id = wc.conversation_id
+                WHERE wc.workspace_id = %s
+                ORDER BY wc.added_at DESC
+                """,
+                (workspace_id,),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+
+def workspace_has_conversation(workspace_id: str, conversation_id: str) -> bool:
+    if not is_db_configured() or not workspace_id or not conversation_id:
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM workspace_conversations WHERE workspace_id = %s AND conversation_id = %s",
+                (workspace_id, conversation_id),
+            )
+            return cur.fetchone() is not None
+
+
+def create_share_link(conversation_id: str, created_by: str | None = None, ttl_seconds: int | None = None) -> dict:
+    """Create a read-only share link for a conversation, storing only the SHA-256 token hash."""
+    import secrets
+
+    if not is_db_configured():
+        raise RuntimeError("Database is not configured.")
+    _ensure_schema()
+    token = secrets.token_urlsafe(32)
+    token_hash = hash_share_token(token)
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if ttl_seconds and int(ttl_seconds) > 0:
+                cur.execute(
+                    """
+                    INSERT INTO share_links (token_hash, conversation_id, created_by, expires_at)
+                    VALUES (%s, %s, %s, NOW() + make_interval(secs => %s))
+                    RETURNING expires_at
+                    """,
+                    (token_hash, conversation_id, created_by, int(ttl_seconds)),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO share_links (token_hash, conversation_id, created_by, expires_at)
+                    VALUES (%s, %s, %s, NULL)
+                    RETURNING expires_at
+                    """,
+                    (token_hash, conversation_id, created_by),
+                )
+            row = cur.fetchone()
+            expires_at = row[0].isoformat() if row and row[0] else None
+    return {"token": token, "conversation_id": conversation_id, "expires_at": expires_at}
+
+
+def resolve_share_link(token: str) -> dict | None:
+    """Return active (non-revoked, non-expired) share link metadata + conversation title."""
+    if not is_db_configured() or not token:
+        return None
+    _ensure_schema()
+    token_hash = hash_share_token(token)
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT s.conversation_id, s.created_by, s.expires_at, s.created_at, c.title
+                FROM share_links s
+                JOIN conversations c ON c.id = s.conversation_id
+                WHERE s.token_hash = %s
+                  AND s.revoked_at IS NULL
+                  AND (s.expires_at IS NULL OR s.expires_at > NOW())
+                """,
+                (token_hash,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def revoke_share_links(conversation_id: str) -> int:
+    if not is_db_configured() or not conversation_id:
+        return 0
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE share_links SET revoked_at = NOW() WHERE conversation_id = %s AND revoked_at IS NULL",
+                (conversation_id,),
+            )
+            return cur.rowcount
+
+
+def document_belongs_to_owner(document_id: str, owner_id: str | None) -> bool:
+    if not is_db_configured() or not document_id:
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if owner_id is None:
+                cur.execute("SELECT 1 FROM documents WHERE document_id = %s", (document_id,))
+            else:
+                cur.execute(
+                    "SELECT 1 FROM documents WHERE document_id = %s AND owner_id = %s",
+                    (document_id, owner_id),
+                )
+            return cur.fetchone() is not None
+
+
+# ------------------------------------------------------------------
+# Scoped API keys & metering (#35)
+# ------------------------------------------------------------------
+
+def hash_api_key(raw_key: str) -> str:
+    return hashlib.sha256((raw_key or "").encode("utf-8")).hexdigest()
+
+
+def create_scoped_api_key(name: str, document_ids: list[str], owner_id: str | None = None) -> dict:
+    import secrets
+
+    if not is_db_configured():
+        raise RuntimeError("Database is not configured.")
+    _ensure_schema()
+    key_id = str(uuid.uuid4())
+    raw_key = f"sk-{secrets.token_urlsafe(32)}"
+    key_hash = hash_api_key(raw_key)
+    key_prefix = raw_key[:10]
+    clean_docs = sorted({str(d).strip() for d in (document_ids or []) if isinstance(d, str) and d.strip()})
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO api_keys (id, key_hash, key_prefix, name, owner_id, document_ids)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb)
+                """,
+                (key_id, key_hash, key_prefix, name, owner_id, json.dumps(clean_docs)),
+            )
+    return {
+        "id": key_id,
+        "api_key": raw_key,
+        "key_prefix": key_prefix,
+        "name": name,
+        "document_ids": clean_docs,
+        "requests_count": 0,
+    }
+
+
+def list_scoped_api_keys(owner_id: str | None = None) -> list[dict]:
+    if not is_db_configured():
+        return []
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if owner_id is None:
+                cur.execute(
+                    """
+                    SELECT id, key_prefix, name, document_ids, requests_count, last_used_at, revoked_at, created_at
+                    FROM api_keys
+                    ORDER BY created_at DESC
+                    """
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, key_prefix, name, document_ids, requests_count, last_used_at, revoked_at, created_at
+                    FROM api_keys
+                    WHERE owner_id = %s
+                    ORDER BY created_at DESC
+                    """,
+                    (owner_id,),
+                )
+            return [dict(row) for row in cur.fetchall()]
+
+
+def revoke_scoped_api_key(key_id: str, owner_id: str | None = None) -> bool:
+    if not is_db_configured() or not key_id:
+        return False
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if owner_id is None:
+                cur.execute(
+                    "UPDATE api_keys SET revoked_at = NOW() WHERE id = %s AND revoked_at IS NULL",
+                    (key_id,),
+                )
+            else:
+                cur.execute(
+                    "UPDATE api_keys SET revoked_at = NOW() WHERE id = %s AND owner_id = %s AND revoked_at IS NULL",
+                    (key_id, owner_id),
+                )
+            return cur.rowcount > 0
+
+
+def resolve_and_meter_api_key(raw_key: str) -> dict | None:
+    """Validate a scoped sk-... API key, increment requests_count, and return its metadata."""
+    if not is_db_configured() or not raw_key or not raw_key.startswith("sk-"):
+        return None
+    _ensure_schema()
+    key_hash = hash_api_key(raw_key)
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                UPDATE api_keys
+                SET requests_count = requests_count + 1,
+                    last_used_at = NOW()
+                WHERE key_hash = %s
+                  AND revoked_at IS NULL
+                RETURNING id, key_prefix, name, owner_id, document_ids, requests_count
+                """,
+                (key_hash,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def filter_owned_documents(document_ids: list[str], owner_id: str | None) -> list[str]:
+    """Return subset of document_ids that exist (and belong to owner_id if provided)."""
+    clean_docs = sorted({str(d).strip() for d in (document_ids or []) if isinstance(d, str) and d.strip()})
+    if not is_db_configured() or not clean_docs:
+        return []
+    _ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if owner_id is None:
+                cur.execute("SELECT document_id FROM documents WHERE document_id = ANY(%s)", (clean_docs,))
+            else:
+                cur.execute(
+                    "SELECT document_id FROM documents WHERE document_id = ANY(%s) AND owner_id = %s",
+                    (clean_docs, owner_id),
+                )
+            return [row[0] for row in cur.fetchall()]
 
 
 # ------------------------------------------------------------------

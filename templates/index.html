@@ -15,7 +15,7 @@
             document.documentElement.setAttribute("data-theme-pref", pref);
         })();
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='28') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='30') }}">
 </head>
 <body>
 <a class="skip-link" href="#question">Skip to chat</a>
@@ -133,7 +133,24 @@
                 <span class="btn-label">Analytics</span>
             </button>
 
+            <button type="button" id="api-keys-btn" class="ghost-btn" title="Manage scoped API keys and embeddable docs widget" aria-haspopup="dialog">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+                </svg>
+                <span class="btn-label">API &amp; Widget</span>
+            </button>
+
             {% if auth_enabled and current_user %}
+            <!-- Workspaces -->
+            <button type="button" id="workspaces-btn" class="ghost-btn" title="Team workspaces and shared collections" aria-haspopup="dialog">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                    <circle cx="9" cy="7" r="4"/>
+                    <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                    <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+                <span class="btn-label">Workspaces</span>
+            </button>
             <!-- Signed-in user -->
             <div class="user-chip" title="Signed in as {{ current_user.username }}">
                 <span class="user-chip-name">{{ current_user.username }}</span>
@@ -522,7 +539,7 @@
             <button type="button" id="close-cloud-sync-modal" class="icon-close-btn" aria-label="Close cloud sync">×</button>
         </div>
         <div class="modal-body cloud-sync-body">
-            <p class="cloud-sync-lede">Import PDFs from a Google Drive or Dropbox folder. Sync only reads PDFs you select; it never edits or deletes cloud files.</p>
+            <p id="cloud-sync-lede" class="cloud-sync-lede">Import PDFs from a Google Drive or Dropbox folder. Sync only reads PDFs you select; it never edits or deletes cloud files.</p>
             <div id="cloud-sync-message" class="upload-status cloud-sync-message" role="status" aria-live="polite" hidden></div>
             <section class="cloud-sync-section">
                 <div class="cloud-sync-section-head">
@@ -538,14 +555,14 @@
             </section>
             <section id="cloud-folder-section" class="cloud-sync-section" hidden>
                 <div class="cloud-sync-section-head">
-                    <h4>Sync a folder</h4>
+                    <h4 id="cloud-folder-heading">Sync a folder</h4>
                 </div>
                 <div class="cloud-folder-row">
                     <label for="cloud-connection-select" class="sr-only">Cloud storage account</label>
                     <select id="cloud-connection-select" class="cloud-folder-select"></select>
                 </div>
                 <div class="cloud-folder-row">
-                    <label for="cloud-folder-select" class="sr-only">Cloud storage folder</label>
+                    <label for="cloud-folder-select" id="cloud-folder-select-label" class="sr-only">Cloud storage folder</label>
                     <select id="cloud-folder-select" class="cloud-folder-select"></select>
                     <button type="button" id="cloud-add-folder-btn" class="secondary-button">Add folder</button>
                 </div>
@@ -553,7 +570,7 @@
             </section>
             <section class="cloud-sync-section">
                 <div class="cloud-sync-section-head">
-                    <h4>Synced folders</h4>
+                    <h4 id="cloud-synced-heading">Synced folders</h4>
                     <button type="button" id="cloud-refresh-btn" class="text-link-btn">Refresh</button>
                 </div>
                 <div id="cloud-sources-list" class="cloud-sync-list"></div>
@@ -607,6 +624,105 @@
     </div>
 </div>
 
+<!-- Workspaces Modal -->
+<div id="workspaces-modal" class="modal-backdrop" hidden>
+    <div class="modal-card workspaces-modal-card" role="dialog" aria-modal="true" aria-labelledby="workspaces-modal-title">
+        <div class="modal-header">
+            <h3 id="workspaces-modal-title">Team Workspaces</h3>
+            <button type="button" id="close-workspaces-modal" class="icon-close-btn" aria-label="Close workspaces">×</button>
+        </div>
+        <div class="modal-body workspaces-layout">
+            <aside class="ws-sidebar">
+                <form id="ws-create-form" class="ws-inline-form">
+                    <input type="text" id="ws-name-input" class="rename-input" placeholder="New workspace name..." maxlength="120" required>
+                    <button type="submit" class="primary-button">Create</button>
+                </form>
+                <div id="ws-list" class="ws-list"></div>
+            </aside>
+            <section id="ws-detail" class="ws-detail">
+                <p class="ws-empty">Select or create a workspace to manage members and shared PDFs/chats.</p>
+            </section>
+        </div>
+    </div>
+</div>
+
+<!-- Share Conversation Modal -->
+<div id="share-modal" class="modal-backdrop" hidden>
+    <div class="modal-card confirm-modal-card" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+        <div class="modal-header">
+            <h3 id="share-modal-title">Share conversation</h3>
+            <button type="button" id="close-share-modal" class="icon-close-btn" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body confirm-body">
+            <p id="share-modal-desc" class="ws-muted">Create a read-only link that opens this conversation and its cited PDF page previews.</p>
+            <div class="ws-inline-form">
+                <select id="share-ttl-select" class="ws-role-select" aria-label="Link expiration">
+                    <option value="3600">Expires in 1 hour</option>
+                    <option value="86400" selected>Expires in 24 hours</option>
+                    <option value="604800">Expires in 7 days</option>
+                    <option value="">No expiration</option>
+                </select>
+                <button type="button" id="share-create-btn" class="primary-button">Create link</button>
+            </div>
+            <div id="share-result-wrap" class="share-result-wrap" hidden>
+                <input type="text" id="share-url-input" class="rename-input" readonly aria-label="Shareable link">
+                <div class="confirm-actions">
+                    <a id="share-open-link" class="secondary-button" href="#" target="_blank" rel="noopener">Open</a>
+                    <button type="button" id="share-copy-btn" class="primary-button">Copy link</button>
+                </div>
+            </div>
+            <div class="confirm-actions share-footer-actions">
+                <button type="button" id="share-revoke-btn" class="secondary-button ws-danger-btn">Revoke all links</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Workspace Multi-Page PDF Preview Modal -->
+<div id="ws-preview-modal" class="modal-backdrop" hidden>
+    <div class="modal-card ws-preview-modal-card" role="dialog" aria-modal="true" aria-labelledby="ws-preview-title">
+        <div class="modal-header">
+            <h3 id="ws-preview-title">Document Preview</h3>
+            <div class="ws-preview-nav">
+                <button type="button" id="ws-preview-prev" class="secondary-button" aria-label="Previous page">← Prev</button>
+                <span id="ws-preview-page-label" class="ws-muted">Page 1 of 1</span>
+                <button type="button" id="ws-preview-next" class="secondary-button" aria-label="Next page">Next →</button>
+                <button type="button" id="close-ws-preview-modal" class="icon-close-btn" aria-label="Close preview">×</button>
+            </div>
+        </div>
+        <div class="modal-body ws-preview-body">
+            <p id="ws-preview-status" class="ws-muted" hidden>Loading page...</p>
+            <img id="ws-preview-img" alt="Workspace PDF page preview">
+        </div>
+    </div>
+</div>
+
+<!-- API Keys & Embeddable Widget Modal -->
+<div id="api-keys-modal" class="modal-backdrop" hidden>
+    <div class="modal-card api-keys-modal-card" role="dialog" aria-modal="true" aria-labelledby="api-keys-modal-title">
+        <div class="modal-header">
+            <h3 id="api-keys-modal-title">API Keys &amp; Embeddable Widget</h3>
+            <button type="button" id="close-api-keys-modal" class="icon-close-btn" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body api-keys-body">
+            <p class="api-keys-muted">Generate a scoped <code>sk-...</code> key for the currently selected PDF(s) and embed the floating assistant on any page.</p>
+            <form id="api-key-create-form" class="api-keys-form">
+                <input type="text" id="api-key-name-input" class="rename-input" placeholder="Key name (e.g. Docs Site)" maxlength="100" required>
+                <button type="submit" class="primary-button">Generate Key</button>
+            </form>
+            <div id="api-key-created-box" class="api-key-created-box" hidden>
+                <strong>Save this key &amp; embed snippet (shown once):</strong>
+                <textarea id="api-key-snippet-output" class="api-key-snippet" rows="3" readonly></textarea>
+                <div class="confirm-actions">
+                    <button type="button" id="api-key-copy-snippet" class="secondary-button">Copy snippet</button>
+                    <button type="button" id="api-key-preview-widget" class="primary-button">Preview widget here</button>
+                </div>
+            </div>
+            <div id="api-keys-list" class="api-keys-list"></div>
+        </div>
+    </div>
+</div>
+
 <!-- Usage Analytics Modal -->
 <div id="analytics-modal" class="modal-backdrop" hidden>
     <div class="modal-card analytics-modal-card" role="dialog" aria-modal="true" aria-labelledby="analytics-modal-title">
@@ -630,6 +746,6 @@
 <!-- Toast Region -->
 <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-<script src="{{ url_for('static', filename='script.js', v='28') }}"></script>
+<script src="{{ url_for('static', filename='script.js', v='30') }}"></script>
 </body>
 </html>
